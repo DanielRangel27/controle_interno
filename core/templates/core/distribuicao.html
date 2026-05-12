@@ -95,9 +95,10 @@
   .dist-panel__item label {
     cursor: pointer;
     flex: 1;
-    display: flex;
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
     align-items: center;
-    gap: 8px;
+    gap: 4px 8px;
   }
 
   .dist-panel__item .proc-num {
@@ -111,6 +112,15 @@
 
   .dist-panel__item .proc-sit {
     margin-left: auto;
+  }
+
+  .dist-panel__item .proc-apensos {
+    grid-column: 1 / 4;
+    font-size: 11px;
+    color: var(--color-fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* ── Responsável + Submit bar ──────────────────────────────── */
@@ -220,11 +230,14 @@
         </div>
         <ul class="dist-panel__list" id="faz-list">
           {% for p in processos_fazendaria %}
-            <li class="dist-panel__item" data-text="{{ p.numero_processo }} {{ p.ano }} {{ p.get_situacao_display }}">
+            <li class="dist-panel__item" data-text="{{ p.numero_processo }} {{ p.ano }} {{ p.get_situacao_display }} {{ p.apensos }}">
               <input type="checkbox" name="faz" value="{{ p.pk }}" id="faz-{{ p.pk }}" onchange="updateCount('faz')">
               <label for="faz-{{ p.pk }}">
                 <span class="proc-num">{{ p.numero_processo }}</span>
                 <span class="proc-ano">{{ p.ano }}</span>
+                {% if p.apensos %}
+                  <span class="proc-apensos">Apensos: {{ p.apensos }}</span>
+                {% endif %}
                 <span class="proc-sit">
                   <span class="badge
                     {% if p.situacao == 'concluido' %}badge--yellow
@@ -261,11 +274,14 @@
         </div>
         <ul class="dist-panel__list" id="ger-list">
           {% for p in processos_geral %}
-            <li class="dist-panel__item" data-text="{{ p.numero_processo }} {{ p.ano }} {{ p.get_situacao_display }}">
+            <li class="dist-panel__item" data-text="{{ p.numero_processo }} {{ p.ano }} {{ p.get_situacao_display }} {{ p.apensos }}">
               <input type="checkbox" name="ger" value="{{ p.pk }}" id="ger-{{ p.pk }}" onchange="updateCount('ger')">
               <label for="ger-{{ p.pk }}">
                 <span class="proc-num">{{ p.numero_processo }}</span>
                 <span class="proc-ano">{{ p.ano }}</span>
+                {% if p.apensos %}
+                  <span class="proc-apensos">Apensos: {{ p.apensos }}</span>
+                {% endif %}
                 <span class="proc-sit">
                   <span class="badge
                     {% if p.situacao == 'concluido' %}badge--yellow

@@ -1007,6 +1007,7 @@ class DistribuirProcessosServiceTests(TestCase):
         cls.faz1 = ProcessoFazendaria.objects.create(
             numero_processo="500/26",
             ano=2026,
+            apensos="PA-001 e PA-002",
             situacao=SituacaoFazendaria.DISTRIBUICAO,
         )
         cls.faz2 = ProcessoFazendaria.objects.create(
@@ -1017,6 +1018,7 @@ class DistribuirProcessosServiceTests(TestCase):
         cls.ger1 = ProcessoGeral.objects.create(
             numero_processo="900/26",
             ano=2026,
+            apensos="VOL. III",
             situacao=SituacaoGeral.DISTRIBUICAO,
         )
         cls.ger2 = ProcessoGeral.objects.create(
@@ -1041,6 +1043,12 @@ class DistribuirProcessosServiceTests(TestCase):
         self.assertEqual(result.geral_atualizados, 1)
         self.assertEqual(result.responsavel_nome, "Dra. Distribuidora")
         self.assertEqual(len(result.processos_pdf), 3)
+        processos_por_numero = {
+            proc["numero_processo"]: proc for proc in result.processos_pdf
+        }
+        self.assertEqual(processos_por_numero["500/26"]["apensos"], "PA-001 e PA-002")
+        self.assertEqual(processos_por_numero["900/26"]["apensos"], "VOL. III")
+        self.assertEqual(processos_por_numero["501/26"]["apensos"], "")
 
         for faz in ProcessoFazendaria.objects.filter(pk__in=[self.faz1.pk, self.faz2.pk]):
             self.assertEqual(faz.procurador_id, self.procurador.pk)
@@ -1204,3 +1212,50 @@ class DistribuicaoPDFViewTests(TestCase):
         faz = ProcessoFazendaria.objects.get(pk=self.faz.pk)
         self.assertEqual(faz.situacao, SituacaoFazendaria.DISTRIBUICAO)
         self.assertIsNone(faz.procurador_id)
+
+
+class DistribuicaoViewTests(TestCase):
+    """Tests for the distribution page rendering."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        from django.contrib.auth import get_user_model
+
+        from core.models import Modulo, Procurador
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        cls.user = get_user_model().objects.create_user(username="dist_list", password="x")
+        Procurador.objects.create(nome="Dr. Lista", modulo=Modulo.AMBOS)
+        ProcessoFazendaria.objects.create(
+            numero_processo="710/26",
+            ano=2026,
+            apensos="ANEXO A",
+            situacao=SituacaoFazendaria.DISTRIBUICAO,
+        )
+        ProcessoFazendaria.objects.create(
+            numero_processo="711/26",
+            ano=2026,
+            apensos="",
+            situacao=SituacaoFazendaria.DISTRIBUICAO,
+        )
+        ProcessoGeral.objects.create(
+            numero_processo="810/26",
+            ano=2026,
+            apensos="APENSO X",
+            situacao=SituacaoGeral.DISTRIBUICAO,
+        )
+
+    def setUp(self) -> None:
+        self.client.login(username="dist_list", password="x")
+
+    def test_get_shows_apensos_only_when_present(self) -> None:
+        from django.urls import reverse
+
+        resp = self.client.get(reverse("core:distribuicao"))
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Apensos: ANEXO A")
+        self.assertContains(resp, "Apensos: APENSO X")
+        self.assertNotContains(resp, "Apensos: </span>", html=False)
+        self.assertContains(resp, 'data-text="710/26 2026 Distribuição ANEXO A"', html=False)

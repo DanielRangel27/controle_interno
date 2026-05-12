@@ -489,6 +489,7 @@ def distribuir_processos(
                     {
                         "numero_processo": p.numero_processo,
                         "assunto": str(p.assunto) if p.assunto else "—",
+                        "apensos": (p.apensos or "").strip(),
                         "ano": p.ano,
                         "modulo": "Fazendária",
                     }
@@ -508,6 +509,7 @@ def distribuir_processos(
                     {
                         "numero_processo": p.numero_processo,
                         "assunto": str(p.assunto) if p.assunto else "—",
+                        "apensos": (p.apensos or "").strip(),
                         "ano": p.ano,
                         "modulo": "Geral",
                     }
