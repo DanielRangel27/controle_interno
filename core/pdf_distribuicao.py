@@ -71,7 +71,7 @@ def gerar_pdf_distribuicao(
 
     # ── Header / Title ───────────────────────────────────────────────
     c.setFont("Helvetica-Bold", 16)
-    c.drawCentredString(center_x, y, "PROCURADORIA-GERAL DO MUNICÍPIO")
+    c.drawCentredString(center_x, y, "PROCURADORIA GERAL DO MUNICÍPIO")
     y -= 0.8 * cm
 
     c.setFont("Helvetica", 12)
@@ -158,7 +158,7 @@ def gerar_pdf_distribuicao(
     body = (
         f"Certifico que o{plural} {qtd} processo{plural} administrativo{plural} "
         f"listado{plural} acima {'foram distribuídos' if qtd > 1 else 'foi distribuído'} "
-        f"ao(à) procurador(a) {responsavel}, "
+        f"ao(à) responsável {responsavel}, "
         f"na data de {_data_por_extenso(data_geracao)}."
     )
 
