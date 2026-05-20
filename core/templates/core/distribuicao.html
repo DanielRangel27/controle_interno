@@ -96,9 +96,10 @@
     cursor: pointer;
     flex: 1;
     display: grid;
-    grid-template-columns: auto auto 1fr auto;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
     align-items: center;
     gap: 4px 8px;
+    min-width: 0;
   }
 
   .dist-panel__item .proc-num {
@@ -111,7 +112,9 @@
   }
 
   .dist-panel__item .proc-sit {
-    margin-left: auto;
+    grid-column: 4;
+    grid-row: 1 / span 2;
+    justify-self: end;
   }
 
   .dist-panel__item .proc-apensos {
@@ -145,6 +148,11 @@
   .dist-bar .form-row select,
   .dist-bar .form-row input {
     width: 100%;
+  }
+
+  .dist-bar #btn-gerar {
+    min-height: 37px;
+    white-space: nowrap;
   }
 
   .select-actions {
