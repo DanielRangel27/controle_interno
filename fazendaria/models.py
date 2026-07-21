@@ -27,6 +27,7 @@ class SituacaoFazendaria(models.TextChoices):
     """Real values observed in the 2026 sheet of the fazendaria spreadsheet."""
 
     ANDAMENTO = "andamento", "Em andamento"
+    EM_ANALISE = "em_analise", "Em análise"
     CONCLUIDO = "concluido", "Concluído"
     REMESSA = "remessa", "Remessa"
     NO_ARMARIO = "no_armario", "No armário"
