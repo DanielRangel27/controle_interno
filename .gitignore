@@ -6,6 +6,12 @@ __pycache__/
 venv/
 .env
 
+# Segredos embutidos no instalador (nao versionar)
+packaging/deploy_defaults.env
+packaging/dist/
+packaging/version.iss
+Output/
+
 # Django
 db.sqlite3
 db.sqlite3-journal
