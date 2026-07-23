@@ -57,9 +57,35 @@ Copy-Item $requirements (Join-Path $OutputDir "requirements.txt") -Force
 
 # 3. Reunir os scripts de instalacao ao lado do app.
 Write-Host "Copiando scripts de instalacao..."
-foreach ($file in @("post_install.ps1", "install_service.ps1", "launcher.bat", "run_sync.ps1", "run_sync_supabase.ps1")) {
+foreach ($file in @(
+    "post_install.ps1", "install_service.ps1", "launcher.bat",
+    "run_sync.ps1", "run_sync_supabase.ps1", "run_check_updates.ps1"
+)) {
     Copy-Item (Join-Path $PSScriptRoot $file) (Join-Path $OutputDir $file) -Force
 }
+
+# 4. Embutir os padroes de implantacao (Supabase, Git, atualizacao), se houver.
+#    Assim o instalador grava o .env de cada PC sem digitacao manual.
+$defaults = Join-Path $PSScriptRoot "deploy_defaults.env"
+if (Test-Path $defaults) {
+    Write-Host "Embutindo deploy_defaults.env no bundle..."
+    Copy-Item $defaults (Join-Path $OutputDir "deploy_defaults.env") -Force
+} else {
+    Write-Warning "deploy_defaults.env nao encontrado. O instalador pedira os dados no assistente."
+    Write-Warning "Crie-o a partir de packaging\deploy_defaults.env.example para uma instalacao zero-config."
+}
+
+# 5. Versionamento: ler a versao do app (fonte unica) e propagar para o Inno
+#    (version.iss) e para o bundle (version.txt).
+$versionPy = Join-Path $ProjectRoot "controle_interno\version.py"
+$appVersion = "0.0.0"
+if (Test-Path $versionPy) {
+    $match = Select-String -Path $versionPy -Pattern '__version__\s*=\s*"([^"]+)"' | Select-Object -First 1
+    if ($match) { $appVersion = $match.Matches[0].Groups[1].Value }
+}
+Write-Host "Versao do app: $appVersion"
+Set-Content -Path (Join-Path $PSScriptRoot "version.iss") -Value "#define AppVersion `"$appVersion`"" -Encoding ASCII
+Set-Content -Path (Join-Path $OutputDir "version.txt") -Value $appVersion -Encoding ASCII
 
 Write-Host ""
 Write-Host "Bundle pronto em: $OutputDir" -ForegroundColor Green
@@ -67,3 +93,4 @@ Write-Host "Proximos passos:"
 Write-Host "  1. Baixe o nssm.exe (https://nssm.cc/) e coloque em $OutputDir\nssm.exe"
 Write-Host "  2. (Opcional) Baixe o Python embeddable e extraia em $OutputDir\python\"
 Write-Host "  3. Compile o instalador: iscc packaging\inno_setup.iss"
+Write-Host "  4. Gere o manifesto de atualizacao: packaging\make_manifest.ps1 -SetupExe <caminho do .exe> -BaseUrl <URL publica>"

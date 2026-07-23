@@ -95,6 +95,47 @@
         </form>
       </div>
     </article>
+
+    <article class="card">
+      <h2 class="module-card__title">Atualização do programa</h2>
+      <div class="module-card__stats">
+        <div class="module-card__stat">
+          <strong>{{ update_status.current_version }}</strong>
+          <span>Versão instalada</span>
+        </div>
+        <div class="module-card__stat">
+          <strong>
+            {% if update_status.available %}
+              <span class="badge badge--info">{{ update_status.latest_version }}</span>
+            {% else %}
+              <span class="badge badge--success">Atual</span>
+            {% endif %}
+          </strong>
+          <span>Disponível</span>
+        </div>
+        <div class="module-card__stat">
+          <strong>
+            {% if update_status.enabled and update_status.configured %}
+              <span class="badge badge--success">Ligada</span>
+            {% else %}
+              <span class="badge badge--warning">Desligada</span>
+            {% endif %}
+          </strong>
+          <span>Verificação automática</span>
+        </div>
+      </div>
+      <p style="margin:0.5rem 0 0; color: var(--color-fg-muted);">
+        {% if update_status.available %}
+          Nova versão {{ update_status.latest_version }} disponível.
+          {% if update_status.notes %}{{ update_status.notes }}{% endif %}
+          A instalação ocorre automaticamente na próxima verificação agendada.
+        {% elif update_status.last_check_at %}
+          Última verificação: {{ update_status.last_check_at|date:"d/m/Y H:i" }}. Você está na versão mais recente.
+        {% else %}
+          Nenhuma verificação de atualização registrada ainda.
+        {% endif %}
+      </p>
+    </article>
   </div>
 
   <h2 class="section-title">

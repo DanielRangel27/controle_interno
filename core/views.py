@@ -36,6 +36,7 @@ from .services.sync_supabase import (
     execute_supabase_sync,
     get_supabase_sync_status,
 )
+from .services.updates import get_update_status
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,7 @@ class SincronizacaoView(StaffRequiredMixin, TemplateView):
         ctx = super().get_context_data(**kwargs)
         ctx["status"] = get_sync_status()
         ctx["supabase_status"] = get_supabase_sync_status()
+        ctx["update_status"] = get_update_status()
         ctx["conflitos"] = SyncConflict.objects.filter(resolved=False)
         ctx["resolvidos_recentes"] = SyncConflict.objects.filter(resolved=True)[:10]
         return ctx

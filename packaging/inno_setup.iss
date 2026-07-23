@@ -5,6 +5,11 @@
 
 #define AppName "Controle Interno PGM"
 #define AppVersion "1.0.0"
+; version.iss e gerado por prepare_bundle.ps1 a partir de controle_interno\version.py
+; e sobrescreve AppVersion para manter app, instalador e manifesto alinhados.
+#ifexist "version.iss"
+  #include "version.iss"
+#endif
 #define AppPublisher "Procuradoria do Municipio"
 #define ServiceName "ControleInterno"
 
@@ -35,6 +40,9 @@ Name: "{commondesktop}\Controle Interno PGM"; Filename: "{app}\launcher.bat"
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -Command ""& '{app}\nssm.exe' stop {#ServiceName}; & '{app}\nssm.exe' remove {#ServiceName} confirm"""; Flags: runhidden
+Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""ControleInterno-Sync"""; Flags: runhidden
+Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""ControleInterno-SyncSupabase"""; Flags: runhidden
+Filename: "schtasks.exe"; Parameters: "/Delete /F /TN ""ControleInterno-CheckUpdates"""; Flags: runhidden
 
 [Code]
 var
@@ -56,35 +64,37 @@ begin
   RolePage.SelectedValueIndex := 1;
 
   NodePage := CreateInputQueryPage(RolePage.ID,
-    'Identificacao e sincronizacao',
-    'Parametros de rede e backup',
-    'Informe um identificador unico para esta maquina e o repositorio Git' + #13#10 +
-    'privado usado para backup/sincronizacao.');
+    'Identificacao desta maquina',
+    'Como esta maquina sera identificada na sincronizacao',
+    'Confirme um identificador unico para esta maquina. A conexao com o hub' + #13#10 +
+    'Supabase, o repositorio de backup e a atualizacao automatica ja vem' + #13#10 +
+    'configurados no instalador - nao e preciso digitar nada disso aqui.');
   NodePage.Add('Identificador (NODE_ID), ex.: servidor-pgm', False);
-  NodePage.Add('Repositorio Git de backup (URL), opcional', False);
   NodePage.Values[0] := GetComputerNameString();
 
   DbModePage := CreateInputOptionPage(NodePage.ID,
     'Banco de dados',
     'Qual banco esta maquina vai usar?',
-    'O padrao (SQLite) funciona sem configuracao. O modo avancado usa um' + #13#10 +
-    'PostgreSQL local e pode sincronizar com o hub Supabase quando houver rede.',
+    'O padrao (SQLite) funciona sem configuracao e ja sincroniza com o hub' + #13#10 +
+    'Supabase automaticamente. Use o modo avancado apenas se esta maquina' + #13#10 +
+    'precisar de um PostgreSQL local dedicado.',
     True, False);
   DbModePage.Add('SQLite (padrao, recomendado para a maioria dos casos)');
-  DbModePage.Add('PostgreSQL local + Supabase (avancado)');
+  DbModePage.Add('PostgreSQL local (avancado)');
   DbModePage.SelectedValueIndex := 0;
 
   DbPage := CreateInputQueryPage(DbModePage.ID,
-    'PostgreSQL / Supabase',
+    'PostgreSQL local',
     'Parametros do banco (apenas no modo avancado)',
     'Preencha somente se escolheu o modo avancado. O host/porta apontam' + #13#10 +
-    'para o PostgreSQL local; a URL do Supabase habilita o sync do hub.');
+    'para o PostgreSQL local desta maquina. A URL do Supabase (opcional)' + #13#10 +
+    'sobrescreve a URL ja embutida no instalador - deixe em branco para usa-la.');
   DbPage.Add('Host do PostgreSQL local', False);
   DbPage.Add('Porta', False);
   DbPage.Add('Nome do banco', False);
   DbPage.Add('Usuario', False);
   DbPage.Add('Senha', True);
-  DbPage.Add('URL do Supabase (opcional)', False);
+  DbPage.Add('URL do Supabase (deixe em branco para usar a embutida)', False);
   DbPage.Values[0] := '127.0.0.1';
   DbPage.Values[1] := '5432';
   DbPage.Values[2] := 'controle_interno';
@@ -141,55 +151,43 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  NodeId, Remote, Bind, Role, DbArgs: String;
-  ResultCode: Integer;
+  NodeId, Bind, Role, DbArgs: String;
 begin
   if CurStep = ssPostInstall then
   begin
     NodeId := NodePage.Values[0];
-    Remote := NodePage.Values[1];
     Bind := BindAddress();
     Role := NodeRole();
 
+    // Banco: SQLite por padrao. No modo avancado, PostgreSQL local; a URL do
+    // Supabase so e passada quando o usuario a preenche (senao vem embutida).
     DbArgs := ' -DbEngine "' + DbEngineValue() + '"';
     if UsePostgres() then
+    begin
       DbArgs := DbArgs +
         ' -DbHost "' + DbPage.Values[0] + '"' +
         ' -DbPort "' + DbPage.Values[1] + '"' +
         ' -DbName "' + DbPage.Values[2] + '"' +
         ' -DbUser "' + DbPage.Values[3] + '"' +
-        ' -DbPassword "' + DbPage.Values[4] + '"' +
-        ' -SupabaseUrl "' + DbPage.Values[5] + '"';
+        ' -DbPassword "' + DbPage.Values[4] + '"';
+      if DbPage.Values[5] <> '' then
+        DbArgs := DbArgs + ' -SupabaseUrl "' + DbPage.Values[5] + '"';
+    end;
 
+    // O Remote (Git), a URL do Supabase e a URL de atualizacao vem embutidos
+    // em deploy_defaults.env. O post_install le esses padroes, gera o .env e
+    // cria as tarefas agendadas (sync Git, sync Supabase e atualizacao).
     RunPowerShell('post_install.ps1',
       '-InstallDir "' + ExpandConstant('{app}') + '"' +
       ' -NodeId "' + NodeId + '"' +
       ' -NodeRole "' + Role + '"' +
-      ' -Remote "' + Remote + '"' +
       ' -Bind "' + Bind + '"' +
+      ' -ServiceName "{#ServiceName}"' +
       DbArgs);
 
     RunPowerShell('install_service.ps1',
       '-InstallDir "' + ExpandConstant('{app}') + '"' +
       ' -Bind "' + Bind + '"' +
       ' -ServiceName "{#ServiceName}"');
-
-    // Tarefa agendada de sincronizacao a cada 15 minutos (se houver remote).
-    if Remote <> '' then
-      Exec('schtasks.exe',
-        '/Create /F /SC MINUTE /MO 15 /TN "ControleInterno-Sync"' +
-        ' /TR "powershell.exe -ExecutionPolicy Bypass -File ""' +
-        ExpandConstant('{app}\run_sync.ps1') + '"" -InstallDir ""' +
-        ExpandConstant('{app}') + '""" /RL HIGHEST',
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-    // Tarefa de sync com o Supabase a cada 1 minuto (modo avancado com URL).
-    if UsePostgres() and (DbPage.Values[5] <> '') then
-      Exec('schtasks.exe',
-        '/Create /F /SC MINUTE /MO 1 /TN "ControleInterno-SyncSupabase"' +
-        ' /TR "powershell.exe -ExecutionPolicy Bypass -File ""' +
-        ExpandConstant('{app}\run_sync_supabase.ps1') + '"" -InstallDir ""' +
-        ExpandConstant('{app}') + '""" /RL HIGHEST',
-        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;

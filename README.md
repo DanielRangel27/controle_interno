@@ -271,10 +271,29 @@ através do mesmo repositório Git privado usado no backup.
 Cada máquina tem um `SYNC_NODE_ID` único (padrão: nome da máquina) para que
 os snapshots de um nó nunca sobrescrevam os de outro.
 
+### Instalação quase zero-config
+
+A conexão com o hub Supabase, o repositório Git e a URL de atualização são
+**embutidos no instalador** (não digitados em cada PC). Você preenche esses
+dados **uma vez** na máquina de build; em cada computador, quem instala só
+escolhe o papel (servidor/estação) e confirma o `NODE_ID`.
+
+Preencha uma vez, na máquina de build:
+
+```powershell
+# Copie o modelo e edite com os dados da sua PGM (Supabase, Git, atualização).
+copy packaging\deploy_defaults.env.example packaging\deploy_defaults.env
+notepad packaging\deploy_defaults.env
+```
+
+O `deploy_defaults.env` contém segredos e **não** deve ser versionado (só o
+`.example` fica no repositório).
+
 ### Gerar o instalador (uma vez, na máquina de build)
 
 ```powershell
-# 1. Monta a pasta distribuível (copia o app e baixa as dependências offline).
+# 1. Monta a pasta distribuível (copia o app, baixa as dependências offline,
+#    embute o deploy_defaults.env e grava a versão a partir de version.py).
 powershell -ExecutionPolicy Bypass -File packaging\prepare_bundle.ps1
 
 # 2. Baixe o nssm.exe (https://nssm.cc/) e copie para:
@@ -282,22 +301,47 @@ powershell -ExecutionPolicy Bypass -File packaging\prepare_bundle.ps1
 
 # 3. Compile o instalador com o Inno Setup:
 iscc packaging\inno_setup.iss
+
+# 4. (Atualização automática) Gere o manifesto latest.json a partir do .exe:
+powershell -ExecutionPolicy Bypass -File packaging\make_manifest.ps1 `
+  -SetupExe Output\ControleInterno-Setup.exe `
+  -BaseUrl https://exemplo.com/controle-interno `
+  -Notes "Correções de sync e relatórios"
 ```
 
 O resultado é `ControleInterno-Setup.exe`. Ao executá-lo em cada máquina, o
-assistente pergunta o **papel** (servidor/estação), o **NODE_ID**, a **URL
-do repositório de backup** e o **banco de dados** (SQLite padrão ou o modo
-avançado PostgreSQL + Supabase). O instalador então:
+assistente pergunta apenas o **papel** (servidor/estação) e o **NODE_ID**
+(já pré-preenchido com o nome do computador); o banco padrão é SQLite (há um
+modo avançado opcional para PostgreSQL local). O instalador então:
 
 1. cria um ambiente virtual local e instala as dependências (offline);
-2. gera o `.env` com os parâmetros escolhidos (incluindo `DB_ENGINE` e, no
-   modo avançado, os dados de conexão PostgreSQL/Supabase);
+2. gera o `.env` combinando as escolhas do assistente com os padrões embutidos
+   (`SUPABASE_*`, `BACKUP_GIT_REMOTE`, `UPDATE_*`) — inclusive **ligando o sync
+   com o Supabase mesmo em SQLite**;
 3. aplica as migrations e coleta os arquivos estáticos;
 4. registra o serviço do Windows `ControleInterno` (via NSSM) que sobe o
    Waitress no boot;
-5. cria um atalho "Controle Interno PGM", uma tarefa agendada de
-   sincronização Git a cada 15 minutos e, no modo avançado com URL do
-   Supabase, uma tarefa de sync com o hub a cada 1 minuto.
+5. cria um atalho "Controle Interno PGM" e as tarefas agendadas de
+   sincronização Git (15 min), sync com o Supabase (1 min) e verificação de
+   atualização (diária) — conforme os padrões embutidos.
+
+Em atualizações posteriores o `.env` existente **nunca** é sobrescrito, então
+`NODE_ID`, banco e configurações são preservados.
+
+### FAQ — preciso ativar o Supabase só no servidor? Preciso rodar `sync_supabase` em cada PC?
+
+**Não para ambas.** Há um único projeto Supabase na nuvem; a mesma connection
+string vai embutida no `.exe` e o instalador grava no `.env` de **cada** PC.
+O papel "servidor" muda apenas o bind de rede (`0.0.0.0` vs `127.0.0.1`), não
+quem fala com o Supabase.
+
+Você **não** roda `python manage.py sync_supabase` manualmente: a tarefa
+agendada `ControleInterno-SyncSupabase` faz isso sozinha a cada minuto quando
+há internet. Offline, cada PC continua no banco local e envia as alterações
+pendentes quando a rede voltar.
+
+Resumo do que fazer em cada PC: rodar o `.exe`, escolher o papel, confirmar o
+`NODE_ID`, concluir. Nada além disso.
 
 ---
 
@@ -495,19 +539,58 @@ segurança. Para restaurar um banco PostgreSQL, use a opção **[3] Postgres** d
 
 ---
 
+## Atualização automática (futuros updates)
+
+A versão do app é única, definida em
+[`controle_interno/version.py`](controle_interno/version.py). O
+`prepare_bundle.ps1` propaga esse valor para o Inno (via `version.iss`) e para
+o bundle (`version.txt`), evitando divergência entre app, instalador e
+manifesto.
+
+Cada máquina instalada com `UPDATE_CHECK_ENABLED=true` verifica diariamente o
+manifesto apontado por `UPDATE_MANIFEST_URL` (a tarefa
+`ControleInterno-CheckUpdates`). Quando há uma versão mais nova, ela baixa o
+instalador, **valida o SHA-256**, executa o upgrade silencioso (mesmo `AppId`,
+preservando `.env` e banco) e reinicia o serviço. O painel
+`/painel/sincronizacao/` mostra um cartão com a versão instalada e a disponível.
+
+Fluxo de publicação de uma nova versão:
+
+1. Suba a versão em `controle_interno/version.py` (ex.: `1.1.0`).
+2. `prepare_bundle.ps1` → `iscc packaging\inno_setup.iss` → gera o `.exe`.
+3. `make_manifest.ps1 -SetupExe ... -BaseUrl ... -Notes ...` → gera o
+   `latest.json` (com o hash) e o `.exe` com nome versionado.
+4. Publique o `.exe` e o `latest.json` na URL de `UPDATE_MANIFEST_URL`.
+
+Verificação manual em uma máquina:
+
+```powershell
+python manage.py check_updates                 # apenas verifica e registra
+python manage.py check_updates --download DIR   # também baixa e valida o .exe
+```
+
+---
+
 ## Estrutura do projeto
 
 ```
 controle_interno/
-├── controle_interno/   # settings + urls raiz
+├── controle_interno/   # settings + urls raiz + version.py (versão do app)
 ├── core/               # cadastros (Procurador, Setor, Assunto, TipoParecer),
 │   ├── services/       # git_backup (backup) + sync_git (sync multi-nó via Git)
-│   │                   # + sync_supabase (hub central) + db (motor de banco)
-│   ├── management/commands/  # backup_git, sync_git, sync_supabase, migrate_db_engine
+│   │                   # + sync_supabase (hub central) + updates (atualização)
+│   │                   # + db (motor de banco)
+│   ├── management/commands/  # backup_git, sync_git, sync_supabase,
+│   │                   # check_updates, migrate_db_engine
 │                       # autenticação, base template, importadores e backup
 ├── fazendaria/         # módulo Fazendária (modelo + CBVs + templates próprios)
 ├── geral/              # módulo Geral (idem)
 ├── packaging/          # instalador Windows (Inno Setup, NSSM, scripts .ps1)
+│   ├── deploy_defaults.env.example  # padrões embutidos (Supabase, Git, update)
+│   ├── prepare_bundle.ps1           # monta o bundle + versão + defaults
+│   ├── post_install.ps1             # gera .env e cria as tarefas agendadas
+│   ├── run_check_updates.ps1        # tarefa de atualização automática
+│   └── make_manifest.ps1            # gera latest.json a partir do .exe
 ├── scripts/
 │   ├── backup.bat      # backup para Agendador de Tarefas
 │   ├── sync.bat        # sincronização entre nós (Git) para Agendador de Tarefas

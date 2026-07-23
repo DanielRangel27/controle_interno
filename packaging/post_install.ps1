@@ -6,7 +6,14 @@
     Chamado pelo instalador (Inno Setup) apos copiar os arquivos. Cria um
     ambiente virtual local, instala as dependencias (offline, a partir dos
     wheels empacotados), gera o arquivo .env com os parametros escolhidos no
-    assistente, aplica as migrations e coleta os arquivos estaticos.
+    assistente e com os padroes embutidos (deploy_defaults.env), aplica as
+    migrations, coleta os arquivos estaticos e cria as tarefas agendadas de
+    sincronizacao e de atualizacao automatica.
+
+    Objetivo: instalacao quase zero-config. A URL do Supabase, o repositorio
+    Git e a URL de atualizacao vem embutidos no bundle (deploy_defaults.env),
+    de modo que ninguem precisa digitar nada disso em cada PC nem rodar
+    "sync_supabase" manualmente.
 
 .PARAMETER InstallDir
     Pasta onde o programa foi instalado (ex.: C:\Program Files\ControleInterno).
@@ -18,7 +25,8 @@
     "server" ou "workstation".
 
 .PARAMETER Remote
-    URL do repositorio Git privado de backup/sincronizacao.
+    URL do repositorio Git privado de backup/sincronizacao. Quando vazio, usa o
+    valor de BACKUP_GIT_REMOTE do deploy_defaults.env, se houver.
 
 .PARAMETER Bind
     Endereco:porta do Waitress (ex.: 127.0.0.1:8088 ou 0.0.0.0:8088).
@@ -28,8 +36,16 @@
     PostgreSQL local/Supabase usando os parametros DbHost/DbPort/DbName/etc.
 
 .PARAMETER SupabaseUrl
-    Connection string do Supabase para o sync do hub (opcional). Quando
-    informada, habilita SUPABASE_SYNC no .env.
+    Connection string do Supabase para o sync do hub. Quando vazio, usa o valor
+    de SUPABASE_DB_URL do deploy_defaults.env, se houver. O sync com o hub liga
+    mesmo com banco local SQLite.
+
+.PARAMETER DefaultsFile
+    Caminho do arquivo de padroes embutido (padrao: InstallDir\deploy_defaults.env).
+
+.PARAMETER ServiceName
+    Nome do servico do Windows (padrao: ControleInterno). Usado para reiniciar
+    apos atualizacoes.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
@@ -44,7 +60,9 @@ param(
     [string]$DbUser = "postgres",
     [string]$DbPassword = "",
     [string]$DbSslMode = "prefer",
-    [string]$SupabaseUrl = ""
+    [string]$SupabaseUrl = "",
+    [string]$DefaultsFile = "",
+    [string]$ServiceName = "ControleInterno"
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,6 +72,33 @@ $venvDir = Join-Path $InstallDir ".venv"
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
 $wheelsDir = Join-Path $InstallDir "vendor\wheels"
 $requirements = Join-Path $InstallDir "requirements.txt"
+
+if (-not $DefaultsFile) {
+    $DefaultsFile = Join-Path $InstallDir "deploy_defaults.env"
+}
+
+function Read-DefaultsFile([string]$path) {
+    $map = @{}
+    if (Test-Path $path) {
+        foreach ($raw in Get-Content -Path $path -Encoding UTF8) {
+            $line = $raw.Trim()
+            if (-not $line -or $line.StartsWith("#")) { continue }
+            $idx = $line.IndexOf("=")
+            if ($idx -lt 1) { continue }
+            $key = $line.Substring(0, $idx).Trim()
+            $val = $line.Substring($idx + 1).Trim()
+            $map[$key] = $val
+        }
+    }
+    return $map
+}
+
+function Get-Default([hashtable]$map, [string]$key, [string]$fallback) {
+    if ($map.ContainsKey($key) -and $map[$key]) { return $map[$key] }
+    return $fallback
+}
+
+$defaults = Read-DefaultsFile $DefaultsFile
 
 # Escolher o Python base: embeddable empacotado, ou o do sistema.
 $basePython = Join-Path $InstallDir "python\python.exe"
@@ -67,15 +112,30 @@ Write-Host "Criando ambiente virtual em $venvDir ..."
 Write-Host "Instalando dependencias (offline)..."
 & $venvPython -m pip install --no-index --find-links $wheelsDir -r $requirements
 
-# Gerar SECRET_KEY e montar o .env se ainda nao existir.
+# Resolver os valores efetivos: o que veio do assistente tem prioridade; o
+# resto vem dos padroes embutidos (deploy_defaults.env).
+$gitRemote = if ($Remote) { $Remote } else { Get-Default $defaults "BACKUP_GIT_REMOTE" "" }
+$supabaseUrl = if ($SupabaseUrl) { $SupabaseUrl } else { Get-Default $defaults "SUPABASE_DB_URL" "" }
+
+$supabaseEnabled = "false"
+if ($supabaseUrl) {
+    $supabaseEnabled = Get-Default $defaults "SUPABASE_SYNC_ENABLED" "true"
+}
+$supabaseInterval = Get-Default $defaults "SUPABASE_SYNC_INTERVAL_SECONDS" "60"
+$supabaseFallback = Get-Default $defaults "SUPABASE_SYNC_FALLBACK_GIT" "true"
+
+$updateEnabled = Get-Default $defaults "UPDATE_CHECK_ENABLED" "false"
+$updateUrl = Get-Default $defaults "UPDATE_MANIFEST_URL" ""
+
+# Gerar SECRET_KEY e montar o .env se ainda nao existir. Em atualizacoes o .env
+# ja existe e NUNCA e sobrescrito, preservando a configuracao e as escolhas.
 $envFile = Join-Path $appDir ".env"
 if (-not (Test-Path $envFile)) {
     Write-Host "Gerando .env ..."
     $secret = & $venvPython -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
 
     $allowed = if ($NodeRole -eq "server") { "*" } else { "localhost,127.0.0.1" }
-    $syncEnabled = if ($Remote) { "true" } else { "false" }
-    $supabaseEnabled = if ($SupabaseUrl) { "true" } else { "false" }
+    $syncEnabled = if ($gitRemote) { "true" } else { "false" }
 
     $lines = @(
         "DJANGO_SECRET_KEY=$secret",
@@ -97,19 +157,24 @@ if (-not (Test-Path $envFile)) {
     }
 
     $lines += @(
-        "BACKUP_GIT_REMOTE=$Remote",
+        "BACKUP_GIT_REMOTE=$gitRemote",
         "BACKUP_GIT_BRANCH=main",
         "SYNC_NODE_ID=$NodeId",
         "SYNC_NODE_ROLE=$NodeRole",
         "SYNC_ENABLED=$syncEnabled",
         "SYNC_INTERVAL_MINUTES=15",
         "SUPABASE_SYNC_ENABLED=$supabaseEnabled",
-        "SUPABASE_DB_URL=$SupabaseUrl",
-        "SUPABASE_SYNC_INTERVAL_SECONDS=60",
-        "SUPABASE_SYNC_FALLBACK_GIT=true",
+        "SUPABASE_DB_URL=$supabaseUrl",
+        "SUPABASE_SYNC_INTERVAL_SECONDS=$supabaseInterval",
+        "SUPABASE_SYNC_FALLBACK_GIT=$supabaseFallback",
+        "UPDATE_CHECK_ENABLED=$updateEnabled",
+        "UPDATE_MANIFEST_URL=$updateUrl",
         "DJANGO_LOG_LEVEL=INFO"
     )
     Set-Content -Path $envFile -Value $lines -Encoding UTF8
+}
+else {
+    Write-Host ".env ja existe: preservando a configuracao atual (atualizacao)."
 }
 
 Push-Location $appDir
@@ -124,7 +189,34 @@ finally {
     Pop-Location
 }
 
-# Registrar o intervalo de sync escolhido para o instalador criar a tarefa.
+# Registrar o bind escolhido para o launcher/instalador.
 Set-Content -Path (Join-Path $InstallDir "bind.txt") -Value $Bind -Encoding ASCII
+
+# ------------------------------------------------------------------------- #
+# Tarefas agendadas (criadas aqui porque so o post_install conhece os padroes
+# embutidos; o assistente do Inno permanece minimo).
+# ------------------------------------------------------------------------- #
+function New-SyncTask([string]$name, [string]$scriptFile, [string[]]$scheduleArgs) {
+    $tr = "powershell.exe -ExecutionPolicy Bypass -File `"$InstallDir\$scriptFile`" -InstallDir `"$InstallDir`""
+    & schtasks.exe /Create /F /TN $name /TR $tr /RL HIGHEST @scheduleArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Nao foi possivel criar a tarefa agendada '$name' (codigo $LASTEXITCODE)."
+    }
+}
+
+if ($gitRemote) {
+    Write-Host "Criando tarefa de sync Git (a cada 15 min)..."
+    New-SyncTask "ControleInterno-Sync" "run_sync.ps1" @("/SC", "MINUTE", "/MO", "15")
+}
+
+if ($supabaseEnabled -eq "true" -and $supabaseUrl) {
+    Write-Host "Criando tarefa de sync com o Supabase (a cada 1 min)..."
+    New-SyncTask "ControleInterno-SyncSupabase" "run_sync_supabase.ps1" @("/SC", "MINUTE", "/MO", "1")
+}
+
+if ($updateEnabled -eq "true" -and $updateUrl) {
+    Write-Host "Criando tarefa de verificacao de atualizacoes (diaria)..."
+    New-SyncTask "ControleInterno-CheckUpdates" "run_check_updates.ps1" @("/SC", "DAILY", "/ST", "03:00")
+}
 
 Write-Host "Configuracao concluida." -ForegroundColor Green

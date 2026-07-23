@@ -266,3 +266,20 @@ SUPABASE_SYNC_MODELS = [
 SUPABASE_SYNC_STATE_FILE = Path(
     os.getenv("SUPABASE_SYNC_STATE_FILE", BASE_DIR / ".supabase_sync_state.json")
 )
+
+
+# Application version (single source of truth in ``controle_interno.version``).
+# Used by the update checker to compare against the published manifest.
+from controle_interno.version import __version__ as APP_VERSION  # noqa: E402
+
+# Automatic update channel (read by core.services.updates). Disabled by default;
+# the installer enables it and points ``UPDATE_MANIFEST_URL`` at a JSON manifest
+# describing the latest published installer. When disabled nothing changes.
+UPDATE_CHECK_ENABLED = _env_bool("UPDATE_CHECK_ENABLED", default=False)
+UPDATE_MANIFEST_URL = os.getenv("UPDATE_MANIFEST_URL", "").strip()
+# Seconds to wait for the manifest HTTP request before giving up.
+UPDATE_CHECK_TIMEOUT_SECONDS = _env_int("UPDATE_CHECK_TIMEOUT_SECONDS", 15)
+# Local file caching the result of the last update check (no network to read).
+UPDATE_STATE_FILE = Path(
+    os.getenv("UPDATE_STATE_FILE", BASE_DIR / ".update_state.json")
+)
