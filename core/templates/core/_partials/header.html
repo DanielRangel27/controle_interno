@@ -23,6 +23,13 @@
       Distribuição
     </a>
     {% if user.is_staff %}
+      <a href="{% url 'core:sincronizacao' %}"
+         class="{% if request.resolver_match.url_name == 'sincronizacao' %}is-active{% endif %}">
+        Sincronização
+        {% if sync_status.pending_conflicts %}
+          <span class="badge badge--danger">{{ sync_status.pending_conflicts }}</span>
+        {% endif %}
+      </a>
       <a href="{% url 'auditoria:lista' %}"
          class="{% if request.resolver_match.namespace == 'auditoria' %}is-active{% endif %}">
         Auditoria

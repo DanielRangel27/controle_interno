@@ -20,7 +20,7 @@ from django.conf import settings
 from django.db.models import Model
 from django.db.models.signals import post_delete, post_save
 
-from core.management.commands.backup_git import BackupConfig, execute_backup
+from core.services.git_backup import BackupConfig, execute_backup
 
 logger = logging.getLogger(__name__)
 

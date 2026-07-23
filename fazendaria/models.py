@@ -33,9 +33,16 @@ class SituacaoFazendaria(models.TextChoices):
     DIARIO_OFICIAL = "diario_oficial", "Diário Oficial"
 
 
+class ProcessoFazendariaManager(models.Manager):
+    def get_by_natural_key(self, numero_processo: str, ano: int):
+        return self.get(numero_processo=numero_processo, ano=ano)
+
+
 class ProcessoFazendaria(TimestampedModel):
     numero_processo = models.CharField("número do processo", max_length=32)
     ano = models.PositiveSmallIntegerField("ano")
+
+    objects = ProcessoFazendariaManager()
 
     procurador = models.ForeignKey(
         Procurador,
@@ -106,6 +113,9 @@ class ProcessoFazendaria(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.numero_processo} ({self.ano})"
+
+    def natural_key(self) -> tuple[str, int]:
+        return (self.numero_processo, self.ano)
 
     @property
     def numero_completo(self) -> str:
