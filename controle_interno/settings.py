@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -90,6 +91,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.theme",
+                "core.context_processors.sync_status",
             ],
         },
     },
@@ -98,15 +100,38 @@ TEMPLATES = [
 WSGI_APPLICATION = "controle_interno.wsgi.application"
 
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-        "OPTIONS": {
-            "timeout": 20,
-        },
+# Database engine is selectable via ``DB_ENGINE`` (default: sqlite). Existing
+# installations keep working unchanged because SQLite remains the default; set
+# ``DB_ENGINE=postgres`` in the ``.env`` only when migrating to PostgreSQL or
+# Supabase. See core.services.db and the README migration section.
+DB_ENGINE = os.getenv("DB_ENGINE", "sqlite").strip().lower()
+
+if DB_ENGINE in {"postgres", "postgresql"}:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": os.getenv("DB_NAME", "controle_interno"),
+            "USER": os.getenv("DB_USER", "postgres"),
+            "PASSWORD": os.getenv("DB_PASSWORD", ""),
+            "HOST": os.getenv("DB_HOST", "127.0.0.1"),
+            "PORT": os.getenv("DB_PORT", "5432"),
+            "CONN_MAX_AGE": _env_int("DB_CONN_MAX_AGE", 60),
+            "OPTIONS": {
+                "sslmode": os.getenv("DB_SSLMODE", "prefer"),
+                "connect_timeout": _env_int("DB_CONNECT_TIMEOUT", 10),
+            },
+        }
     }
-}
+else:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {
+                "timeout": 20,
+            },
+        }
+    }
 
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -188,4 +213,73 @@ BACKUP_GIT_AUTO_ON_PROCESS_CHANGE = _env_bool(
 BACKUP_GIT_AUTO_COOLDOWN_SECONDS = _env_int("BACKUP_GIT_AUTO_COOLDOWN_SECONDS", 120)
 BACKUP_GIT_AUTO_COOLDOWN_STATE_FILE = Path(
     os.getenv("BACKUP_GIT_AUTO_COOLDOWN_STATE_FILE", BASE_DIR / ".backup_auto_last_run")
+)
+
+
+# Multi-node synchronization (read by core.services.sync_git).
+# Each installation (server or workstation) runs locally and exchanges data
+# through the shared private Git repository above. NODE_ID must be unique
+# per machine so nodes never overwrite each other's snapshots.
+SYNC_NODE_ID = os.getenv("SYNC_NODE_ID", socket.gethostname() or "node").strip() or "node"
+# server | workstation. Only used for UI hints today; both roles sync the same way.
+SYNC_NODE_ROLE = os.getenv("SYNC_NODE_ROLE", "workstation").strip() or "workstation"
+SYNC_ENABLED = _env_bool("SYNC_ENABLED", default=False)
+SYNC_INTERVAL_MINUTES = _env_int("SYNC_INTERVAL_MINUTES", 15)
+# Subdirectory inside the backup repo where per-node snapshots are stored.
+SYNC_NODES_SUBDIR = os.getenv("SYNC_NODES_SUBDIR", "nodes").strip() or "nodes"
+# Local file tracking the last successful sync (timestamp + per-node hashes).
+SYNC_STATE_FILE = Path(os.getenv("SYNC_STATE_FILE", BASE_DIR / ".sync_state.json"))
+# Business models synchronized between nodes, in dependency order (catalogs
+# first, then processes). Every model listed must expose ``atualizado_em``.
+SYNC_MODELS = [
+    "core.Procurador",
+    "core.Setor",
+    "core.Assunto",
+    "core.TipoParecer",
+    "fazendaria.ProcessoFazendaria",
+    "geral.ProcessoGeral",
+]
+
+
+# Supabase synchronization (read by core.services.sync_supabase). This is an
+# optional, opt-in hub sync that runs in parallel to the Git sync above. When
+# ``SUPABASE_SYNC_ENABLED`` is false (default) nothing changes; the app keeps
+# using the local database and the Git sync exactly as before.
+SUPABASE_SYNC_ENABLED = _env_bool("SUPABASE_SYNC_ENABLED", default=False)
+SUPABASE_DB_URL = os.getenv("SUPABASE_DB_URL", "").strip()
+SUPABASE_SYNC_INTERVAL_SECONDS = _env_int("SUPABASE_SYNC_INTERVAL_SECONDS", 60)
+# When true, a failed Supabase sync falls back to the Git sync so nothing is
+# lost while the hub is not yet trusted end to end.
+SUPABASE_SYNC_FALLBACK_GIT = _env_bool("SUPABASE_SYNC_FALLBACK_GIT", default=True)
+# Models synchronized with Supabase, in dependency order. Kept separate from
+# SYNC_MODELS so enabling user sync on the hub never affects the Git sync.
+SUPABASE_SYNC_MODELS = [
+    "auth.User",
+    "core.Procurador",
+    "core.Setor",
+    "core.Assunto",
+    "core.TipoParecer",
+    "fazendaria.ProcessoFazendaria",
+    "geral.ProcessoGeral",
+]
+# Local file tracking the last successful Supabase sync (timestamp + hashes).
+SUPABASE_SYNC_STATE_FILE = Path(
+    os.getenv("SUPABASE_SYNC_STATE_FILE", BASE_DIR / ".supabase_sync_state.json")
+)
+
+
+# Application version (single source of truth in ``controle_interno.version``).
+# Used by the update checker to compare against the published manifest.
+from controle_interno.version import __version__ as APP_VERSION  # noqa: E402
+
+# Automatic update channel (read by core.services.updates). Disabled by default;
+# the installer enables it and points ``UPDATE_MANIFEST_URL`` at a JSON manifest
+# describing the latest published installer. When disabled nothing changes.
+UPDATE_CHECK_ENABLED = _env_bool("UPDATE_CHECK_ENABLED", default=False)
+UPDATE_MANIFEST_URL = os.getenv("UPDATE_MANIFEST_URL", "").strip()
+# Seconds to wait for the manifest HTTP request before giving up.
+UPDATE_CHECK_TIMEOUT_SECONDS = _env_int("UPDATE_CHECK_TIMEOUT_SECONDS", 15)
+# Local file caching the result of the last update check (no network to read).
+UPDATE_STATE_FILE = Path(
+    os.getenv("UPDATE_STATE_FILE", BASE_DIR / ".update_state.json")
 )

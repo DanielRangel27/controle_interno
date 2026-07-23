@@ -14,6 +14,10 @@ from .views import (
     DistribuicaoView,
     RelatorioFazendariaView,
     RelatorioGeralView,
+    ResolverConflitoView,
+    SincronizacaoView,
+    SincronizarSupabaseView,
+    SincronizarView,
     ToggleThemeView,
 )
 
@@ -33,4 +37,16 @@ urlpatterns = [
     path("tema/", ToggleThemeView.as_view(), name="toggle_theme"),
     path("distribuicao/", DistribuicaoView.as_view(), name="distribuicao"),
     path("distribuicao/pdf/", DistribuicaoPDFView.as_view(), name="distribuicao_pdf"),
+    path("sincronizacao/", SincronizacaoView.as_view(), name="sincronizacao"),
+    path("sincronizacao/executar/", SincronizarView.as_view(), name="sincronizar"),
+    path(
+        "sincronizacao/supabase/",
+        SincronizarSupabaseView.as_view(),
+        name="sincronizar_supabase",
+    ),
+    path(
+        "sincronizacao/conflito/<int:pk>/resolver/",
+        ResolverConflitoView.as_view(),
+        name="resolver_conflito",
+    ),
 ]

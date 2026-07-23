@@ -478,7 +478,7 @@ class BackupGitCommandTests(TestCase):
     def _run_with_env(self, repo_dir: Path):
         """Run ``execute_backup`` with deterministic git author env vars."""
 
-        from .management.commands import backup_git as backup_module
+        from core.services import git_backup as backup_module
 
         original_run = subprocess.run
 
@@ -522,7 +522,7 @@ class BackupGitCommandTests(TestCase):
         self.assertFalse(second.pushed)
 
     def test_offline_keeps_local_commit_and_marks_pending(self) -> None:
-        from .management.commands import backup_git as backup_module
+        from core.services import git_backup as backup_module
 
         repo_dir = self.tmp_path / "offline_run"
         # First run online so the local clone exists.

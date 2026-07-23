@@ -23,6 +23,11 @@ class TimestampedModel(models.Model):
         abstract = True
 
 
+class ProcuradorManager(models.Manager):
+    def get_by_natural_key(self, nome: str):
+        return self.get(nome=nome)
+
+
 class Procurador(TimestampedModel):
     nome = models.CharField("nome", max_length=120, unique=True)
     modulo = models.CharField(
@@ -33,6 +38,8 @@ class Procurador(TimestampedModel):
     )
     ativo = models.BooleanField("ativo", default=True)
 
+    objects = ProcuradorManager()
+
     class Meta:
         ordering = ["nome"]
         verbose_name = "procurador"
@@ -41,6 +48,14 @@ class Procurador(TimestampedModel):
     def __str__(self) -> str:
         return self.nome
 
+    def natural_key(self) -> tuple[str]:
+        return (self.nome,)
+
+
+class SetorManager(models.Manager):
+    def get_by_natural_key(self, nome: str):
+        return self.get(nome=nome)
+
 
 class Setor(TimestampedModel):
     """Destination sector / public agency that receives processes."""
@@ -48,6 +63,8 @@ class Setor(TimestampedModel):
     nome = models.CharField("nome", max_length=120, unique=True)
     sigla = models.CharField("sigla", max_length=32, blank=True)
     ativo = models.BooleanField("ativo", default=True)
+
+    objects = SetorManager()
 
     class Meta:
         ordering = ["nome"]
@@ -58,6 +75,14 @@ class Setor(TimestampedModel):
         if self.sigla:
             return f"{self.sigla} - {self.nome}"
         return self.nome
+
+    def natural_key(self) -> tuple[str]:
+        return (self.nome,)
+
+
+class AssuntoManager(models.Manager):
+    def get_by_natural_key(self, nome: str, modulo: str):
+        return self.get(nome=nome, modulo=modulo)
 
 
 class Assunto(TimestampedModel):
@@ -70,6 +95,8 @@ class Assunto(TimestampedModel):
     )
     ativo = models.BooleanField("ativo", default=True)
 
+    objects = AssuntoManager()
+
     class Meta:
         ordering = ["nome"]
         unique_together = [("nome", "modulo")]
@@ -78,6 +105,14 @@ class Assunto(TimestampedModel):
 
     def __str__(self) -> str:
         return self.nome
+
+    def natural_key(self) -> tuple[str, str]:
+        return (self.nome, self.modulo)
+
+
+class TipoParecerManager(models.Manager):
+    def get_by_natural_key(self, codigo: str):
+        return self.get(codigo=codigo)
 
 
 class TipoParecer(TimestampedModel):
@@ -95,6 +130,8 @@ class TipoParecer(TimestampedModel):
     nome = models.CharField("nome", max_length=80)
     ativo = models.BooleanField("ativo", default=True)
 
+    objects = TipoParecerManager()
+
     class Meta:
         ordering = ["nome"]
         verbose_name = "tipo de parecer"
@@ -102,3 +139,112 @@ class TipoParecer(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.codigo} - {self.nome}"
+
+    def natural_key(self) -> tuple[str]:
+        return (self.codigo,)
+
+
+class SyncResolution(models.TextChoices):
+    PENDING = "pending", "Pendente"
+    LOCAL = "local", "Manter versão local"
+    REMOTE = "remote", "Manter versão remota"
+
+
+class SyncConflict(models.Model):
+    """A record that changed on two nodes since the last sync.
+
+    We keep both serialized versions so the user can review the difference and
+    pick a winner from the synchronization screen. The local database is never
+    overwritten automatically while the conflict is unresolved.
+    """
+
+    model_label = models.CharField("modelo", max_length=100)
+    object_pk = models.CharField("pk do objeto", max_length=64)
+    object_repr = models.CharField("descrição", max_length=255, blank=True)
+
+    remote_node = models.CharField("nó de origem", max_length=100)
+
+    local_data = models.JSONField("versão local", default=dict, blank=True)
+    remote_data = models.JSONField("versão remota", default=dict, blank=True)
+
+    local_updated_at = models.DateTimeField("atualizado (local)", null=True, blank=True)
+    remote_updated_at = models.DateTimeField("atualizado (remoto)", null=True, blank=True)
+
+    detected_at = models.DateTimeField("detectado em", auto_now_add=True)
+    resolution = models.CharField(
+        "resolução",
+        max_length=16,
+        choices=SyncResolution.choices,
+        default=SyncResolution.PENDING,
+    )
+    resolved = models.BooleanField("resolvido", default=False)
+    resolved_at = models.DateTimeField("resolvido em", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-detected_at"]
+        verbose_name = "conflito de sincronização"
+        verbose_name_plural = "conflitos de sincronização"
+        indexes = [
+            models.Index(fields=["resolved"]),
+            models.Index(fields=["model_label", "object_pk"]),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.model_label}#{self.object_pk} ({self.remote_node})"
+
+    @property
+    def diff_rows(self) -> list[dict[str, object]]:
+        """Return only the fields that differ between the two versions."""
+
+        local_fields = (self.local_data or {}).get("fields", {})
+        remote_fields = (self.remote_data or {}).get("fields", {})
+        keys = sorted(set(local_fields) | set(remote_fields))
+        rows: list[dict[str, object]] = []
+        for key in keys:
+            local_value = local_fields.get(key)
+            remote_value = remote_fields.get(key)
+            if local_value != remote_value:
+                rows.append(
+                    {"field": key, "local": local_value, "remote": remote_value}
+                )
+        return rows
+
+
+class SyncOutbox(models.Model):
+    """A durable queue of local changes pending push to the Supabase hub.
+
+    The Supabase sync writes one row per changed record so that offline edits
+    are never lost: the row stays ``pending`` until a push succeeds. It runs in
+    parallel to the Git sync and does not affect it.
+    """
+
+    class Operation(models.TextChoices):
+        UPSERT = "upsert", "Criação/atualização"
+        DELETE = "delete", "Exclusão"
+
+    node_id = models.CharField("nó de origem", max_length=100)
+    model_label = models.CharField("modelo", max_length=100)
+    object_pk = models.CharField("pk do objeto", max_length=64)
+    operation = models.CharField(
+        "operação",
+        max_length=16,
+        choices=Operation.choices,
+        default=Operation.UPSERT,
+    )
+    payload = models.JSONField("conteúdo serializado", default=dict, blank=True)
+
+    created_at = models.DateTimeField("criado em", auto_now_add=True)
+    synced_at = models.DateTimeField("enviado em", null=True, blank=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        verbose_name = "item da fila de sincronização"
+        verbose_name_plural = "itens da fila de sincronização"
+        indexes = [
+            models.Index(fields=["synced_at"]),
+            models.Index(fields=["model_label", "object_pk"]),
+        ]
+
+    def __str__(self) -> str:
+        state = "enviado" if self.synced_at else "pendente"
+        return f"{self.model_label}#{self.object_pk} ({state})"

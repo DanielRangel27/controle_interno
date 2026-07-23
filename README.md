@@ -32,7 +32,8 @@ automático para um repositório Git privado.
 ## Stack
 
 - Python 3.13 + Django 6
-- SQLite (banco local; cópia espelhada no Git como backup)
+- SQLite (banco local padrão; cópia espelhada no Git como backup) ou
+  **PostgreSQL/Supabase** opcional (ver "Migração opcional para PostgreSQL")
 - Bootstrap-like CSS próprio com tokens (tema claro/escuro automático ou manual)
 - Waitress para servir em produção no Windows
 
@@ -251,18 +252,350 @@ Se o sistema apresentar problemas após o restore:
 
 ---
 
+## Instalação como programa (servidor + estações)
+
+Além de rodar em uma única máquina servidora, o sistema pode ser instalado
+como um **programa do Windows** em cada computador. Cada máquina roda o app
+localmente em `http://localhost:8088` (funciona **offline**, sem depender da
+rede) e, quando há internet, sincroniza os dados com as outras máquinas
+através do mesmo repositório Git privado usado no backup.
+
+### Papéis
+
+- **Servidor**: escuta em `0.0.0.0:8088` (continua acessível na rede local
+  quando a rede está boa) e serve como referência.
+- **Estação**: escuta em `127.0.0.1:8088` (uso local) e sincroniza com o
+  servidor. Se a rede cair, a estação continua funcionando com os dados
+  locais e envia as alterações quando a conexão voltar.
+
+Cada máquina tem um `SYNC_NODE_ID` único (padrão: nome da máquina) para que
+os snapshots de um nó nunca sobrescrevam os de outro.
+
+### Instalação quase zero-config
+
+A conexão com o hub Supabase, o repositório Git e a URL de atualização são
+**embutidos no instalador** (não digitados em cada PC). Você preenche esses
+dados **uma vez** na máquina de build; em cada computador, quem instala só
+escolhe o papel (servidor/estação) e confirma o `NODE_ID`.
+
+Preencha uma vez, na máquina de build:
+
+```powershell
+# Copie o modelo e edite com os dados da sua PGM (Supabase, Git, atualização).
+copy packaging\deploy_defaults.env.example packaging\deploy_defaults.env
+notepad packaging\deploy_defaults.env
+```
+
+O `deploy_defaults.env` contém segredos e **não** deve ser versionado (só o
+`.example` fica no repositório).
+
+### Gerar o instalador (uma vez, na máquina de build)
+
+```powershell
+# 1. Monta a pasta distribuível (copia o app, baixa as dependências offline,
+#    embute o deploy_defaults.env e grava a versão a partir de version.py).
+powershell -ExecutionPolicy Bypass -File packaging\prepare_bundle.ps1
+
+# 2. Baixe o nssm.exe (https://nssm.cc/) e copie para:
+#    packaging\dist\ControleInterno\nssm.exe
+
+# 3. Compile o instalador com o Inno Setup:
+iscc packaging\inno_setup.iss
+
+# 4. (Atualização automática) Gere o manifesto latest.json a partir do .exe:
+powershell -ExecutionPolicy Bypass -File packaging\make_manifest.ps1 `
+  -SetupExe Output\ControleInterno-Setup.exe `
+  -BaseUrl https://exemplo.com/controle-interno `
+  -Notes "Correções de sync e relatórios"
+```
+
+O resultado é `ControleInterno-Setup.exe`. Ao executá-lo em cada máquina, o
+assistente pergunta apenas o **papel** (servidor/estação) e o **NODE_ID**
+(já pré-preenchido com o nome do computador); o banco padrão é SQLite (há um
+modo avançado opcional para PostgreSQL local). O instalador então:
+
+1. cria um ambiente virtual local e instala as dependências (offline);
+2. gera o `.env` combinando as escolhas do assistente com os padrões embutidos
+   (`SUPABASE_*`, `BACKUP_GIT_REMOTE`, `UPDATE_*`) — inclusive **ligando o sync
+   com o Supabase mesmo em SQLite**;
+3. aplica as migrations e coleta os arquivos estáticos;
+4. registra o serviço do Windows `ControleInterno` (via NSSM) que sobe o
+   Waitress no boot;
+5. cria um atalho "Controle Interno PGM" e as tarefas agendadas de
+   sincronização Git (15 min), sync com o Supabase (1 min) e verificação de
+   atualização (diária) — conforme os padrões embutidos.
+
+Em atualizações posteriores o `.env` existente **nunca** é sobrescrito, então
+`NODE_ID`, banco e configurações são preservados.
+
+### FAQ — preciso ativar o Supabase só no servidor? Preciso rodar `sync_supabase` em cada PC?
+
+**Não para ambas.** Há um único projeto Supabase na nuvem; a mesma connection
+string vai embutida no `.exe` e o instalador grava no `.env` de **cada** PC.
+O papel "servidor" muda apenas o bind de rede (`0.0.0.0` vs `127.0.0.1`), não
+quem fala com o Supabase.
+
+Você **não** roda `python manage.py sync_supabase` manualmente: a tarefa
+agendada `ControleInterno-SyncSupabase` faz isso sozinha a cada minuto quando
+há internet. Offline, cada PC continua no banco local e envia as alterações
+pendentes quando a rede voltar.
+
+Resumo do que fazer em cada PC: rodar o `.exe`, escolher o papel, confirmar o
+`NODE_ID`, concluir. Nada além disso.
+
+---
+
+## Sincronização entre máquinas
+
+Cada nó publica um snapshot do próprio banco em
+`procuradoria/nodes/<NODE_ID>/` no repositório de backup e lê os snapshots
+dos outros nós para mesclar as mudanças.
+
+### Como o merge funciona
+
+O comando usa o campo `atualizado_em` de cada registro e o horário do último
+sync para decidir:
+
+- registro que só existe em outro nó → **importado**;
+- registro alterado só remotamente → **versão remota aplicada**;
+- registro alterado só localmente → **mantido** (e enviado no push);
+- registro alterado nos **dois lados** → vira um **conflito** para resolução
+  manual (o banco local nunca é sobrescrito automaticamente).
+
+### Rodar o sync
+
+```powershell
+python manage.py sync_git                 # mescla, registra conflitos e faz push
+python manage.py sync_git --dry-run       # apenas relata; não altera nada
+python manage.py sync_git --resolve-all-local    # resolve conflitos mantendo o local
+python manage.py sync_git --resolve-all-remote   # resolve aplicando o remoto
+```
+
+Sem conexão, o sync grava o commit localmente e envia quando a internet
+voltar (mesma lógica offline do `backup_git`).
+
+### Resolver conflitos na interface
+
+A página `/painel/sincronizacao/` (apenas staff) mostra o status do nó, um
+botão "Sincronizar agora" e a lista de conflitos com comparação lado a lado
+(campo a campo). Para cada conflito é possível **Manter local** ou **Aplicar
+remota**. O cabeçalho exibe um contador de conflitos pendentes.
+
+### Agendamento (Windows)
+
+O instalador cria a tarefa `ControleInterno-Sync`. Em instalações manuais,
+use `scripts\sync.bat` no Agendador de Tarefas (a cada 15 minutos, marcando
+"Iniciar apenas se o computador estiver conectado à rede").
+
+### Limitações (MVP)
+
+- A sincronização **não é em tempo real**: há uma janela entre execuções.
+- **Exclusões não são propagadas**: um registro apagado em um nó não é
+  removido dos outros (evita perda de dados por engano).
+- **Usuários** (`auth.User`) não entram no merge; crie os logins em cada
+  máquina ou centralize no servidor.
+
+---
+
+## Migração opcional para PostgreSQL / Supabase
+
+O sistema roda em **SQLite por padrão** e nada muda até você optar por
+PostgreSQL. A migração é incremental e reversível: o banco de origem nunca é
+apagado, e todo o fluxo de backup/restore por Git continua disponível.
+
+### Por que migrar
+
+- **Usuários centralizados** (mesmo login em todas as máquinas) quando o hub
+  Supabase é usado.
+- **Sincronização mais rápida** (segundos em vez de 15 minutos) quando online.
+- Mesmo motor de banco no servidor e nas estações, simplificando backup.
+
+Mantém-se o requisito **offline**: cada máquina continua com um banco local
+(SQLite ou PostgreSQL) e sincroniza quando a rede volta.
+
+### Antes de começar (proteção dos dados)
+
+Execute em **todas** as máquinas antes de qualquer mudança:
+
+```powershell
+python manage.py backup_git
+copy db.sqlite3 backups_local\db-manual-<data>.sqlite3
+```
+
+Confirme também que cada máquina tem um `SYNC_NODE_ID` único no `.env` e
+anote os usuários existentes em cada computador.
+
+### Configurar o banco
+
+O motor é escolhido pela variável `DB_ENGINE` no `.env` (padrão: `sqlite`):
+
+```env
+DB_ENGINE=postgres
+DB_HOST=127.0.0.1        # ou o host do Supabase
+DB_PORT=5432
+DB_NAME=controle_interno
+DB_USER=postgres
+DB_PASSWORD=troque
+DB_SSLMODE=require       # use "require" no Supabase; "prefer" em Postgres local
+```
+
+Instale o driver (já incluso em `requirements.txt`):
+
+```powershell
+pip install "psycopg[binary]"
+```
+
+### Migrar os dados (SQLite -> PostgreSQL)
+
+1. Mantenha `DB_ENGINE=sqlite` no `.env` e preencha as variáveis `DB_*` acima
+   apontando para o PostgreSQL/Supabase de destino.
+2. Confira as contagens da origem sem alterar nada:
+
+   ```powershell
+   python manage.py migrate_db_engine --dry-run
+   ```
+
+3. Execute a migração (faz backup automático do `db.sqlite3` em
+   `backups_local\` e valida as contagens origem vs destino):
+
+   ```powershell
+   python manage.py migrate_db_engine --source sqlite --target postgres
+   ```
+
+4. Só depois de as contagens conferirem, troque para `DB_ENGINE=postgres` no
+   `.env` e reinicie o servidor.
+
+### Rollback
+
+Como a origem é preservada, basta voltar `DB_ENGINE=sqlite` no `.env`
+(e, se necessário, restaurar a cópia em `backups_local\`) e reiniciar.
+
+### Piloto recomendado (servidor primeiro)
+
+Migre **apenas o servidor** para PostgreSQL/Supabase e valide login, cadastro
+de processos, auditoria, relatórios e exportações. As estações seguem em
+SQLite com o `sync_git` atual enquanto o piloto dura. Depois, migre estação
+por estação (uma de cada vez, com backup antes de cada uma).
+
+### Migração das estações (uma de cada vez)
+
+Para cada estação, com backup antes de começar:
+
+```powershell
+python manage.py backup_git
+copy db.sqlite3 backups_local\db-pre-postgres-<NODE_ID>.sqlite3
+
+# subir o PostgreSQL local (se ainda não estiver rodando) e migrar os dados
+python manage.py migrate_db_engine --source sqlite --target postgres
+
+# no .env: DB_ENGINE=postgres, SUPABASE_SYNC_ENABLED=true e
+# SUPABASE_SYNC_FALLBACK_GIT=true (mantenha o fallback por algumas semanas)
+```
+
+Valide o funcionamento offline (desconecte a rede, cadastre um processo,
+reconecte e confira que a fila pendente zera e o registro aparece no hub).
+Só passe para a próxima estação depois de 1 a 2 ciclos de sync sem incidentes.
+
+### Sincronização com o Supabase (hub central)
+
+Depois de o banco estar em PostgreSQL, é possível ligar a sincronização com o
+Supabase, que roda **em paralelo** ao `sync_git` (que permanece como rede de
+segurança). Configure no `.env`:
+
+```env
+SUPABASE_SYNC_ENABLED=true
+SUPABASE_DB_URL=postgresql://user:senha@host:5432/postgres
+SUPABASE_SYNC_INTERVAL_SECONDS=60
+SUPABASE_SYNC_FALLBACK_GIT=true
+```
+
+Rode manualmente com `python manage.py sync_supabase` (ou agende
+`scripts\sync_supabase.bat`). Com `SUPABASE_SYNC_ENABLED=false` (padrão) nada
+muda. Enquanto `SUPABASE_SYNC_FALLBACK_GIT=true`, qualquer falha com o Supabase
+cai automaticamente no sync via Git.
+
+O merge com o Supabase compara registros por **chave de negócio**
+(`numero_processo`+`ano`, `nome`, `codigo`, `username`), o que evita conflitos e
+duplicatas causados por IDs diferentes entre máquinas. Usuários (`auth.User`)
+entram nesse sync (casados por `username`), então o mesmo login passa a existir
+em todas as máquinas. Conflitos reais continuam aparecendo na página
+`/painel/sincronizacao/`, agora com um cartão de status do Supabase e a fila de
+alterações pendentes.
+
+### Consolidação (após tudo estável)
+
+Quando todas as máquinas estiverem migradas e validadas por algumas semanas:
+
+- reduza `SUPABASE_SYNC_INTERVAL_SECONDS` (ex.: 30) para sync quase imediato;
+- após ~30 dias sem o fallback ser acionado, é possível definir
+  `SUPABASE_SYNC_FALLBACK_GIT=false`;
+- desligue o sync Git entre nós por estação com `SYNC_ENABLED=false`.
+
+**Nunca remova** o `backup_git` (backup diário na nuvem Git), o `dumpdata`, o
+`scripts\restore.bat` nem o comando `migrate_db_engine`: são a última rede de
+segurança. Para restaurar um banco PostgreSQL, use a opção **[3] Postgres** do
+`scripts\restore.bat` (via `pg_restore` do arquivo `db.dump`) ou a opção
+**[2] JSON**, que funciona nos dois motores.
+
+---
+
+## Atualização automática (futuros updates)
+
+A versão do app é única, definida em
+[`controle_interno/version.py`](controle_interno/version.py). O
+`prepare_bundle.ps1` propaga esse valor para o Inno (via `version.iss`) e para
+o bundle (`version.txt`), evitando divergência entre app, instalador e
+manifesto.
+
+Cada máquina instalada com `UPDATE_CHECK_ENABLED=true` verifica diariamente o
+manifesto apontado por `UPDATE_MANIFEST_URL` (a tarefa
+`ControleInterno-CheckUpdates`). Quando há uma versão mais nova, ela baixa o
+instalador, **valida o SHA-256**, executa o upgrade silencioso (mesmo `AppId`,
+preservando `.env` e banco) e reinicia o serviço. O painel
+`/painel/sincronizacao/` mostra um cartão com a versão instalada e a disponível.
+
+Fluxo de publicação de uma nova versão:
+
+1. Suba a versão em `controle_interno/version.py` (ex.: `1.1.0`).
+2. `prepare_bundle.ps1` → `iscc packaging\inno_setup.iss` → gera o `.exe`.
+3. `make_manifest.ps1 -SetupExe ... -BaseUrl ... -Notes ...` → gera o
+   `latest.json` (com o hash) e o `.exe` com nome versionado.
+4. Publique o `.exe` e o `latest.json` na URL de `UPDATE_MANIFEST_URL`.
+
+Verificação manual em uma máquina:
+
+```powershell
+python manage.py check_updates                 # apenas verifica e registra
+python manage.py check_updates --download DIR   # também baixa e valida o .exe
+```
+
+---
+
 ## Estrutura do projeto
 
 ```
 controle_interno/
-├── controle_interno/   # settings + urls raiz
+├── controle_interno/   # settings + urls raiz + version.py (versão do app)
 ├── core/               # cadastros (Procurador, Setor, Assunto, TipoParecer),
+│   ├── services/       # git_backup (backup) + sync_git (sync multi-nó via Git)
+│   │                   # + sync_supabase (hub central) + updates (atualização)
+│   │                   # + db (motor de banco)
+│   ├── management/commands/  # backup_git, sync_git, sync_supabase,
+│   │                   # check_updates, migrate_db_engine
 │                       # autenticação, base template, importadores e backup
 ├── fazendaria/         # módulo Fazendária (modelo + CBVs + templates próprios)
 ├── geral/              # módulo Geral (idem)
+├── packaging/          # instalador Windows (Inno Setup, NSSM, scripts .ps1)
+│   ├── deploy_defaults.env.example  # padrões embutidos (Supabase, Git, update)
+│   ├── prepare_bundle.ps1           # monta o bundle + versão + defaults
+│   ├── post_install.ps1             # gera .env e cria as tarefas agendadas
+│   ├── run_check_updates.ps1        # tarefa de atualização automática
+│   └── make_manifest.ps1            # gera latest.json a partir do .exe
 ├── scripts/
-│   ├── backup.bat      # script para Agendador de Tarefas
-│   ├── restore.bat     # restauracao interativa (SQLite ou JSON)
+│   ├── backup.bat      # backup para Agendador de Tarefas
+│   ├── sync.bat        # sincronização entre nós (Git) para Agendador de Tarefas
+│   ├── sync_supabase.bat  # sincronização com o hub Supabase (Agendador)
+│   ├── restore.bat     # restauracao interativa (SQLite, JSON ou Postgres)
 │   └── runserver.bat   # script para servir via waitress
 ├── requirements.txt
 ├── .env.example
@@ -325,3 +658,4 @@ python manage.py changepassword <username>
 | Exportar listagem filtrada (CSV) | botão "CSV" no topo de cada lista |
 | Exportar listagem filtrada (XLSX) | botão "XLSX" no topo de cada lista |
 | Cadastros mestres (admin) | `/admin/` (apenas staff) |
+| Sincronização entre máquinas e conflitos | `/painel/sincronizacao/` (apenas staff) |

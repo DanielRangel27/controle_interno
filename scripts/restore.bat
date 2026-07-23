@@ -14,6 +14,8 @@ REM
 REM Modos suportados:
 REM   [1] SQLite -> copia o arquivo db.sqlite3 do repo de backup por cima do atual.
 REM   [2] JSON   -> roda "migrate" + "flush" + "loaddata" usando um dump db-YYYY-MM-DD-HHMMSS.json.
+REM                (funciona tanto para SQLite quanto para PostgreSQL)
+REM   [3] Postgres -> pg_restore de um arquivo db.dump (custom format) para o PostgreSQL.
 REM
 REM Antes de qualquer alteracao, este script faz uma copia de seguranca do
 REM banco atual em "%PROJECT_DIR%\backups_local\db-pre-restore-<timestamp>.sqlite3".
@@ -54,14 +56,16 @@ git -C "%BACKUP_REPO%" pull --ff-only >nul 2>&1
 echo.
 
 echo Modos disponiveis:
-echo   [1] SQLite  - substitui db.sqlite3 inteiro, restore rapido.
-echo   [2] JSON    - flush + loaddata de um dump db-YYYY-MM-DD-HHMMSS.json.
+echo   [1] SQLite   - substitui db.sqlite3 inteiro, restore rapido.
+echo   [2] JSON     - flush + loaddata de um dump db-YYYY-MM-DD-HHMMSS.json (SQLite ou Postgres).
+echo   [3] Postgres - pg_restore de um arquivo db.dump para o PostgreSQL.
 echo.
 set "MODE="
-set /p "MODE=Escolha 1 ou 2: "
+set /p "MODE=Escolha 1, 2 ou 3: "
 
 if "%MODE%"=="1" goto :mode_sqlite
 if "%MODE%"=="2" goto :mode_json
+if "%MODE%"=="3" goto :mode_pg
 echo [ERRO] Modo invalido: %MODE%
 exit /b 1
 
@@ -191,6 +195,50 @@ if errorlevel 1 (
 )
 echo [OK] Dados restaurados a partir do dump JSON.
 goto :post_restore
+
+:mode_pg
+set "DEFAULT_DUMP=%BACKUP_REPO%\%BACKUP_SUBDIR%\db.dump"
+if not exist "%DEFAULT_DUMP%" (
+    echo [ERRO] Arquivo db.dump nao encontrado em: %DEFAULT_DUMP%
+    echo Gere um backup com "python manage.py backup_git" em uma instalacao Postgres.
+    exit /b 1
+)
+echo.
+echo Arquivo de restauracao: %DEFAULT_DUMP%
+echo.
+echo Informe os dados de conexao do PostgreSQL de destino.
+set "PGHOST_IN=127.0.0.1"
+set /p "PGHOST_IN=Host [127.0.0.1]: "
+set "PGPORT_IN=5432"
+set /p "PGPORT_IN=Porta [5432]: "
+set "PGDB_IN=controle_interno"
+set /p "PGDB_IN=Banco [controle_interno]: "
+set "PGUSER_IN=postgres"
+set /p "PGUSER_IN=Usuario [postgres]: "
+set "PGPASS_IN="
+set /p "PGPASS_IN=Senha: "
+
+call :confirm_or_exit "%DEFAULT_DUMP%" "PostgreSQL (%PGDB_IN%@%PGHOST_IN%)"
+if errorlevel 1 exit /b %ERRORLEVEL%
+
+echo.
+echo ATENCAO: recomenda-se ter um pg_dump previo do banco atual antes de continuar.
+echo Restaurando com pg_restore (--clean --if-exists)...
+set "PGPASSWORD=%PGPASS_IN%"
+pg_restore --clean --if-exists --no-owner --no-privileges ^
+    -h "%PGHOST_IN%" -p "%PGPORT_IN%" -U "%PGUSER_IN%" -d "%PGDB_IN%" "%DEFAULT_DUMP%"
+set "PG_RC=%ERRORLEVEL%"
+set "PGPASSWORD="
+if not "%PG_RC%"=="0" (
+    echo [ERRO] pg_restore terminou com codigo %PG_RC%.
+    exit /b %PG_RC%
+)
+echo [OK] Banco PostgreSQL restaurado a partir de db.dump.
+echo.
+echo Proximos passos:
+echo   1. Reinicie o servidor com "scripts\runserver.bat".
+echo   2. Faca login no sistema e valide telas principais.
+endlocal & exit /b 0
 
 :post_restore
 echo.

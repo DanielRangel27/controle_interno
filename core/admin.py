@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from django.contrib import admin
 
-from .models import Assunto, Procurador, Setor, TipoParecer
+from .models import Assunto, Procurador, Setor, SyncConflict, TipoParecer
 
 
 @admin.register(Procurador)
@@ -41,3 +41,20 @@ class TipoParecerAdmin(admin.ModelAdmin):
     search_fields = ("codigo", "nome")
     list_editable = ("ativo",)
     ordering = ("nome",)
+
+
+@admin.register(SyncConflict)
+class SyncConflictAdmin(admin.ModelAdmin):
+    list_display = (
+        "model_label",
+        "object_pk",
+        "object_repr",
+        "remote_node",
+        "resolution",
+        "resolved",
+        "detected_at",
+    )
+    list_filter = ("resolved", "resolution", "model_label", "remote_node")
+    search_fields = ("object_pk", "object_repr")
+    readonly_fields = ("detected_at", "resolved_at")
+    ordering = ("-detected_at",)

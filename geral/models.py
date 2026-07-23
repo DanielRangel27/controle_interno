@@ -27,9 +27,16 @@ class SituacaoGeral(models.TextChoices):
     ARQUIVADO = "arquivado", "Arquivado"
 
 
+class ProcessoGeralManager(models.Manager):
+    def get_by_natural_key(self, numero_processo: str, ano: int):
+        return self.get(numero_processo=numero_processo, ano=ano)
+
+
 class ProcessoGeral(TimestampedModel):
     numero_processo = models.CharField("número do processo", max_length=32)
     ano = models.PositiveSmallIntegerField("ano")
+
+    objects = ProcessoGeralManager()
 
     data_entrada = models.DateField("data de entrada", null=True, blank=True)
     apensos = models.CharField("apensos", max_length=120, blank=True)
@@ -111,3 +118,6 @@ class ProcessoGeral(TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.numero_processo} ({self.ano})"
+
+    def natural_key(self) -> tuple[str, int]:
+        return (self.numero_processo, self.ano)
