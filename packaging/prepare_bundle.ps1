@@ -55,6 +55,36 @@ $requirements = Join-Path $ProjectRoot "requirements.txt"
 python -m pip download -r $requirements -d $wheelsDir
 Copy-Item $requirements (Join-Path $OutputDir "requirements.txt") -Force
 
+# 2b. Embutir Python oficial (embeddable). O Python da Microsoft Store NAO
+#     funciona como servico do Windows (SYSTEM); sem isto o NSSM fica pausado.
+$pyDir = Join-Path $OutputDir "python"
+$pyZip = Join-Path $env:TEMP "python-embed-controle.zip"
+$pyUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
+if (-not (Test-Path (Join-Path $pyDir "python.exe"))) {
+    Write-Host "Baixando Python embeddable 3.12.10..."
+    New-Item -ItemType Directory -Force -Path $pyDir | Out-Null
+    Invoke-WebRequest -Uri $pyUrl -OutFile $pyZip -UseBasicParsing
+    Expand-Archive -Path $pyZip -DestinationPath $pyDir -Force
+    $pth = Get-ChildItem $pyDir -Filter "python*._pth" | Select-Object -First 1
+    if ($pth) {
+        $lines = Get-Content $pth.FullName | ForEach-Object {
+            if ($_ -match '^#\s*import site') { "import site" } else { $_ }
+        }
+        if ($lines -notcontains "import site") { $lines += "import site" }
+        Set-Content $pth.FullName $lines -Encoding ASCII
+    }
+    Write-Host "Baixando get-pip.py..."
+    Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile (Join-Path $pyDir "get-pip.py") -UseBasicParsing
+    & (Join-Path $pyDir "python.exe") (Join-Path $pyDir "get-pip.py") --no-warn-script-location
+    & (Join-Path $pyDir "python.exe") -m pip install virtualenv --no-warn-script-location
+    # Rebaixar wheels para cp312 (o python do sistema pode ser 3.13).
+    Write-Host "Rebaixando wheels para Python 3.12 (compatível com o embeddable)..."
+    Remove-Item (Join-Path $wheelsDir "*") -Force -ErrorAction SilentlyContinue
+    & (Join-Path $pyDir "python.exe") -m pip download -r $requirements -d $wheelsDir
+} else {
+    Write-Host "Python embeddable ja presente em $pyDir"
+}
+
 # 3. Reunir os scripts de instalacao ao lado do app.
 Write-Host "Copiando scripts de instalacao..."
 foreach ($file in @(
@@ -91,6 +121,5 @@ Write-Host ""
 Write-Host "Bundle pronto em: $OutputDir" -ForegroundColor Green
 Write-Host "Proximos passos:"
 Write-Host "  1. Baixe o nssm.exe (https://nssm.cc/) e coloque em $OutputDir\nssm.exe"
-Write-Host "  2. (Opcional) Baixe o Python embeddable e extraia em $OutputDir\python\"
-Write-Host "  3. Compile o instalador: iscc packaging\inno_setup.iss"
-Write-Host "  4. Gere o manifesto de atualizacao: packaging\make_manifest.ps1 -SetupExe <caminho do .exe> -BaseUrl <URL publica>"
+Write-Host "  2. Compile o instalador: iscc packaging\inno_setup.iss"
+Write-Host "  3. Gere o manifesto de atualizacao: packaging\make_manifest.ps1 -SetupExe <caminho do .exe> -BaseUrl <URL publica>"

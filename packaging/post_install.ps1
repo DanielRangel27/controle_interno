@@ -101,17 +101,39 @@ function Get-Default([hashtable]$map, [string]$key, [string]$fallback) {
 $defaults = Read-DefaultsFile $DefaultsFile
 
 # Escolher o Python base: embeddable empacotado, ou o do sistema.
+# Preferir SEMPRE o embeddable: o Python da Microsoft Store nao roda como
+# servico do Windows (SYSTEM) e deixa o NSSM em SERVICE_PAUSED.
 $basePython = Join-Path $InstallDir "python\python.exe"
 if (-not (Test-Path $basePython)) {
+    Write-Warning "Python embeddable nao encontrado em $InstallDir\python. Usando o Python do sistema (pode falhar como servico)."
     $basePython = "python"
 }
 
 Write-Host "Criando ambiente virtual em $venvDir ..."
-& $basePython -m venv $venvDir
+if (Test-Path $venvDir) {
+    Remove-Item -Recurse -Force $venvDir
+}
+# Embeddable nao tem ensurepip/venv completo; virtualenv e o caminho suportado.
+$created = $false
+try {
+    & $basePython -m virtualenv $venvDir
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $venvPython)) { $created = $true }
+} catch {
+    $created = $false
+}
+if (-not $created) {
+    & $basePython -m venv $venvDir
+}
 
 Write-Host "Instalando dependencias (offline)..."
 & $venvPython -m pip install --no-index --find-links $wheelsDir -r $requirements
-
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "Instalacao offline falhou; tentando baixar do PyPI..."
+    & $venvPython -m pip install -r $requirements
+    if ($LASTEXITCODE -ne 0) {
+        throw "Falha ao instalar dependencias (offline e online)."
+    }
+}
 # Resolver os valores efetivos: o que veio do assistente tem prioridade; o
 # resto vem dos padroes embutidos (deploy_defaults.env).
 $gitRemote = if ($Remote) { $Remote } else { Get-Default $defaults "BACKUP_GIT_REMOTE" "" }
@@ -128,7 +150,9 @@ $updateEnabled = Get-Default $defaults "UPDATE_CHECK_ENABLED" "false"
 $updateUrl = Get-Default $defaults "UPDATE_MANIFEST_URL" ""
 
 # Gerar SECRET_KEY e montar o .env se ainda nao existir. Em atualizacoes o .env
-# ja existe e NUNCA e sobrescrito, preservando a configuracao e as escolhas.
+# e preservado (NODE_ID, secrets, etc.), mas o motor de banco escolhido no
+# assistente (DbEngine) e reaplicado — evita ficar preso em um Postgres local
+# de uma instalacao anterior incompleta.
 $envFile = Join-Path $appDir ".env"
 if (-not (Test-Path $envFile)) {
     Write-Host "Gerando .env ..."
@@ -174,7 +198,33 @@ if (-not (Test-Path $envFile)) {
     Set-Content -Path $envFile -Value $lines -Encoding UTF8
 }
 else {
-    Write-Host ".env ja existe: preservando a configuracao atual (atualizacao)."
+    Write-Host ".env ja existe: preservando secrets/NODE_ID; reaplicando DB_ENGINE=$DbEngine."
+    $existing = Get-Content $envFile | Where-Object {
+        $_ -notmatch '^(DB_ENGINE|DB_HOST|DB_PORT|DB_NAME|DB_USER|DB_PASSWORD|DB_SSLMODE)='
+    }
+    $rebuilt = @()
+    $dbInserted = $false
+    foreach ($line in $existing) {
+        $rebuilt += $line
+        if (-not $dbInserted -and $line -match '^DJANGO_CSRF_TRUSTED_ORIGINS=') {
+            $rebuilt += "DB_ENGINE=$DbEngine"
+            if ($DbEngine -eq "postgres") {
+                $rebuilt += @(
+                    "DB_HOST=$DbHost",
+                    "DB_PORT=$DbPort",
+                    "DB_NAME=$DbName",
+                    "DB_USER=$DbUser",
+                    "DB_PASSWORD=$DbPassword",
+                    "DB_SSLMODE=$DbSslMode"
+                )
+            }
+            $dbInserted = $true
+        }
+    }
+    if (-not $dbInserted) {
+        $rebuilt = @("DB_ENGINE=$DbEngine") + $rebuilt
+    }
+    Set-Content -Path $envFile -Value $rebuilt -Encoding UTF8
 }
 
 Push-Location $appDir
@@ -197,10 +247,36 @@ Set-Content -Path (Join-Path $InstallDir "bind.txt") -Value $Bind -Encoding ASCI
 # embutidos; o assistente do Inno permanece minimo).
 # ------------------------------------------------------------------------- #
 function New-SyncTask([string]$name, [string]$scriptFile, [string[]]$scheduleArgs) {
-    $tr = "powershell.exe -ExecutionPolicy Bypass -File `"$InstallDir\$scriptFile`" -InstallDir `"$InstallDir`""
-    & schtasks.exe /Create /F /TN $name /TR $tr /RL HIGHEST @scheduleArgs | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Nao foi possivel criar a tarefa agendada '$name' (codigo $LASTEXITCODE)."
+    # Wrappers .bat evitam falha do schtasks com espacos em "Program Files".
+    $batName = [System.IO.Path]::GetFileNameWithoutExtension($scriptFile) + ".bat"
+    $batPath = Join-Path $InstallDir $batName
+    $batBody = @"
+@echo off
+powershell.exe -ExecutionPolicy Bypass -File "%~dp0$scriptFile" -InstallDir "%~dp0."
+"@
+    Set-Content -Path $batPath -Value $batBody -Encoding ASCII
+
+    $minutes = 15
+    if ($scheduleArgs -contains "/MO") {
+        $moIdx = [array]::IndexOf($scheduleArgs, "/MO")
+        if ($moIdx -ge 0 -and ($moIdx + 1) -lt $scheduleArgs.Count) {
+            [void][int]::TryParse($scheduleArgs[$moIdx + 1], [ref]$minutes)
+        }
+    }
+    if ($minutes -lt 1) { $minutes = 15 }
+
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+    $action = New-ScheduledTaskAction -Execute $batPath
+    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) `
+        -RepetitionInterval (New-TimeSpan -Minutes $minutes) `
+        -RepetitionDuration (New-TimeSpan -Days 3650)
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest -LogonType ServiceAccount
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+    try {
+        Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
+            -Principal $principal -Settings $settings -Force | Out-Null
+    } catch {
+        Write-Warning "Nao foi possivel criar a tarefa agendada '$name': $_"
     }
 }
 

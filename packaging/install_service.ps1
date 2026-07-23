@@ -35,8 +35,13 @@ $logDir = Join-Path $InstallDir "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 # Remover instalacao anterior do servico, se existir.
+# nssm escreve em stderr quando o servico ainda nao existe; nao tratar como erro fatal.
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & $nssm stop $ServiceName 2>$null | Out-Null
 & $nssm remove $ServiceName confirm 2>$null | Out-Null
+$ErrorActionPreference = $prevEap
+$global:LASTEXITCODE = 0
 
 Write-Host "Registrando servico '$ServiceName' (bind $Bind)..."
 & $nssm install $ServiceName $venvPython "-m" "waitress" "--listen=$Bind" "controle_interno.wsgi:application"
