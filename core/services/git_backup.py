@@ -33,7 +33,6 @@ _NETWORK_ERROR_HINTS: tuple[str, ...] = (
     "could not resolve host",
     "could not resolve",
     "failed to connect",
-    "unable to access",
     "operation timed out",
     "connection timed out",
     "timed out after",
@@ -45,15 +44,45 @@ _NETWORK_ERROR_HINTS: tuple[str, ...] = (
     "the remote end hung up",
 )
 
+# Auth/permission failures must NOT be treated as "offline" — otherwise we hide
+# the real problem and may try checkout on an empty broken local clone.
+_AUTH_ERROR_HINTS: tuple[str, ...] = (
+    "authentication failed",
+    "auth failed",
+    "authorization failed",
+    "access denied",
+    "permission denied",
+    "write access to repository not granted",
+    "repository not found",
+    "invalid username or password",
+    "bad credentials",
+    "403",
+    "401",
+    "could not read username",
+)
+
 
 class GitError(RuntimeError):
     """Raised when a git subprocess returns a non-zero status."""
 
 
+def is_auth_error(exc: GitError | str) -> bool:
+    """Detect credential/permission failures from git stderr."""
+
+    text = str(exc).lower()
+    return any(hint in text for hint in _AUTH_ERROR_HINTS)
+
+
 def is_network_error(exc: GitError | str) -> bool:
     """Detect if a git failure looks like a transient network issue."""
 
+    if is_auth_error(exc):
+        return False
     text = str(exc).lower()
+    # "unable to access" appears both for network and auth; only treat as
+    # network when no auth hint was found above.
+    if "unable to access" in text:
+        return True
     return any(hint in text for hint in _NETWORK_ERROR_HINTS)
 
 
@@ -144,7 +173,18 @@ def run_git(
     env.pop("GIT_ASKPASS", None)
     env.pop("SSH_ASKPASS", None)
 
-    cmd = ["git", *_git_auth_args(token), *args]
+    # LocalSystem-owned repos under Program Files trip "dubious ownership"
+    # when git runs without an explicit safe.directory exception.
+    safe_dir = Path(cwd).resolve().as_posix()
+    cmd = [
+        "git",
+        "-c",
+        "safe.directory=*",
+        "-c",
+        f"safe.directory={safe_dir}",
+        *_git_auth_args(token),
+        *args,
+    ]
     try:
         result = subprocess.run(
             cmd,
@@ -176,6 +216,91 @@ def _local_repo_exists(config: BackupConfig) -> bool:
     return (config.repo_dir / ".git").is_dir()
 
 
+def _repo_has_commits(config: BackupConfig) -> bool:
+    """Return True when the local repo has at least one commit."""
+
+    try:
+        result = run_git(
+            ["rev-list", "--all", "--count"],
+            cwd=config.repo_dir,
+            config=config,
+        )
+        return int((result.stdout or "").strip() or "0") > 0
+    except (GitError, ValueError):
+        return False
+
+
+def _remove_repo_dir(repo_dir: Path) -> None:
+    """Delete a broken/empty local backup clone so it can be recloned."""
+
+    if not repo_dir.exists():
+        return
+    logger.warning(
+        "removing broken backup repo before reclone",
+        extra={"repo_dir": str(repo_dir)},
+    )
+    shutil.rmtree(repo_dir, ignore_errors=False)
+
+
+def _clone_remote(config: BackupConfig) -> bool:
+    """Clone ``config.remote`` into ``config.repo_dir``.
+
+    Returns ``True`` on success. Raises :class:`CommandError` on network or
+    auth failures instead of leaving an empty broken repository behind.
+    """
+
+    if config.repo_dir.exists() and any(config.repo_dir.iterdir()):
+        raise CommandError(
+            f"Diretório {config.repo_dir} existe mas não é um repositório Git. "
+            "Remova-o ou aponte BACKUP_GIT_DIR para outro lugar."
+        )
+    config.repo_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        run_git(
+            ["clone", "--branch", config.branch, config.remote, str(config.repo_dir)],
+            cwd=config.repo_dir.parent,
+            config=config,
+        )
+        return True
+    except GitError as exc:
+        # Clean up partial clone directories so the next attempt starts fresh.
+        if config.repo_dir.exists():
+            shutil.rmtree(config.repo_dir, ignore_errors=True)
+        if is_network_error(exc):
+            raise CommandError(
+                "Não foi possível clonar o repositório de backup (sem conexão). "
+                "Conecte a máquina à internet ao menos uma vez para o primeiro backup."
+            ) from exc
+        hint = ""
+        if not config.token:
+            hint = " Defina BACKUP_GIT_TOKEN no .env (PAT com permissão repo)."
+        raise CommandError(
+            "Não foi possível clonar o repositório de backup."
+            f"{hint} Detalhe: {exc}"
+        ) from exc
+
+
+def _checkout_branch_best_effort(config: BackupConfig) -> None:
+    """Switch to ``config.branch`` when the repo already has commits."""
+
+    if not _repo_has_commits(config):
+        return
+    try:
+        run_git(["checkout", config.branch], cwd=config.repo_dir, config=config)
+    except GitError:
+        try:
+            run_git(
+                ["checkout", "-B", config.branch],
+                cwd=config.repo_dir,
+                config=config,
+            )
+        except GitError as exc:
+            logger.warning(
+                "could not checkout backup branch; continuing with current HEAD",
+                extra={"branch": config.branch, "error": str(exc)},
+            )
+
+
 def ensure_repo(config: BackupConfig) -> bool:
     """Make sure the backup repository exists locally and is up to date.
 
@@ -184,6 +309,10 @@ def ensure_repo(config: BackupConfig) -> bool:
     """
 
     config.repo_dir.parent.mkdir(parents=True, exist_ok=True)
+    if _local_repo_exists(config) and not _repo_has_commits(config):
+        # Empty/broken clone left by a previous failed sync (e.g. missing token).
+        _remove_repo_dir(config.repo_dir)
+
     if _local_repo_exists(config):
         try:
             run_git(["fetch", "origin"], cwd=config.repo_dir, config=config)
@@ -193,19 +322,7 @@ def ensure_repo(config: BackupConfig) -> bool:
                     "backup offline: cannot reach remote, using local repo only",
                     extra={"error": str(exc)},
                 )
-                # Best effort: ensure the right branch is checked out locally.
-                try:
-                    run_git(
-                        ["checkout", config.branch],
-                        cwd=config.repo_dir,
-                        config=config,
-                    )
-                except GitError:
-                    run_git(
-                        ["checkout", "-B", config.branch],
-                        cwd=config.repo_dir,
-                        config=config,
-                    )
+                _checkout_branch_best_effort(config)
                 return False
             raise
         try:
@@ -216,40 +333,10 @@ def ensure_repo(config: BackupConfig) -> bool:
                 config=config,
             )
         except GitError:
-            run_git(
-                ["checkout", "-B", config.branch],
-                cwd=config.repo_dir,
-                config=config,
-            )
+            _checkout_branch_best_effort(config)
         return True
 
-    if config.repo_dir.exists() and any(config.repo_dir.iterdir()):
-        raise CommandError(
-            f"Diretório {config.repo_dir} existe mas não é um repositório Git. "
-            "Remova-o ou aponte BACKUP_GIT_DIR para outro lugar."
-        )
-    config.repo_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        run_git(
-            ["clone", "--branch", config.branch, config.remote, str(config.repo_dir)],
-            cwd=config.repo_dir.parent,
-            config=config,
-        )
-        return True
-    except GitError as exc:
-        if is_network_error(exc):
-            raise CommandError(
-                "Não foi possível clonar o repositório de backup (sem conexão). "
-                "Conecte a máquina à internet ao menos uma vez para o primeiro backup."
-            ) from exc
-        run_git(["init"], cwd=config.repo_dir, config=config)
-        run_git(
-            ["remote", "add", "origin", config.remote],
-            cwd=config.repo_dir,
-            config=config,
-        )
-        run_git(["checkout", "-B", config.branch], cwd=config.repo_dir, config=config)
-        return True
+    return _clone_remote(config)
 
 
 def write_dump(config: BackupConfig, timestamp: datetime) -> Path:

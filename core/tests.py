@@ -585,6 +585,17 @@ class IsNetworkErrorTests(SimpleTestCase):
         self.assertFalse(is_network_error("permission denied (publickey)"))
         self.assertFalse(is_network_error("merge conflict in foo.txt"))
 
+    def test_auth_403_is_not_network_offline(self) -> None:
+        from core.management.commands.backup_git import is_auth_error, is_network_error
+
+        msg = (
+            "remote: Write access to repository not granted.\n"
+            "fatal: unable to access 'https://github.com/org/backups.git/': "
+            "The requested URL returned error: 403"
+        )
+        self.assertTrue(is_auth_error(msg))
+        self.assertFalse(is_network_error(msg))
+
 
 class BackupGitAuthTests(SimpleTestCase):
     def test_auth_args_empty_without_token(self) -> None:
@@ -653,6 +664,39 @@ class BackupGitAuthTests(SimpleTestCase):
                 backup_module.run_git(["fetch"], cwd=Path("."), config=config)
         self.assertNotIn("super-secret-token", str(ctx.exception))
         self.assertIn("***", str(ctx.exception))
+
+    def test_ensure_repo_reclones_empty_broken_local_repo(self) -> None:
+        from django.core.management.base import CommandError
+
+        from core.services import git_backup as backup_module
+        from core.services.git_backup import BackupConfig
+
+        broken = Path(tempfile.mkdtemp()) / "broken_repo"
+        broken.mkdir()
+        subprocess.run(
+            ["git", "init"],
+            cwd=str(broken),
+            check=True,
+            capture_output=True,
+            env={**os.environ, **{
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@t",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@t",
+            }},
+        )
+        config = BackupConfig(
+            remote="https://example.invalid/repo.git",
+            branch="main",
+            repo_dir=broken,
+            db_path=Path("db.sqlite3"),
+            token="",
+            timeout_seconds=5,
+        )
+        with self.assertRaises(CommandError) as ctx:
+            backup_module.ensure_repo(config)
+        self.assertFalse(broken.exists(), "broken empty repo should be removed")
+        self.assertIn("Não foi possível clonar", str(ctx.exception))
 
 
 def _make_backup_result(**overrides):
