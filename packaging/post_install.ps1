@@ -137,6 +137,8 @@ if ($LASTEXITCODE -ne 0) {
 # Resolver os valores efetivos: o que veio do assistente tem prioridade; o
 # resto vem dos padroes embutidos (deploy_defaults.env).
 $gitRemote = if ($Remote) { $Remote } else { Get-Default $defaults "BACKUP_GIT_REMOTE" "" }
+$gitToken = Get-Default $defaults "BACKUP_GIT_TOKEN" ""
+$gitTimeout = Get-Default $defaults "BACKUP_GIT_TIMEOUT_SECONDS" "60"
 $supabaseUrl = if ($SupabaseUrl) { $SupabaseUrl } else { Get-Default $defaults "SUPABASE_DB_URL" "" }
 
 $supabaseEnabled = "false"
@@ -183,6 +185,8 @@ if (-not (Test-Path $envFile)) {
     $lines += @(
         "BACKUP_GIT_REMOTE=$gitRemote",
         "BACKUP_GIT_BRANCH=main",
+        "BACKUP_GIT_TOKEN=$gitToken",
+        "BACKUP_GIT_TIMEOUT_SECONDS=$gitTimeout",
         "SYNC_NODE_ID=$NodeId",
         "SYNC_NODE_ROLE=$NodeRole",
         "SYNC_ENABLED=$syncEnabled",

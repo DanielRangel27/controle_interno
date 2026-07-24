@@ -6,12 +6,14 @@ repository, running ``dumpdata``, copying the live SQLite file and
 committing/pushing. Network failures degrade gracefully to an "offline"
 mode that keeps a local commit so nothing is lost.
 
-Authentication is delegated to the system git installation (Windows
-Credential Manager with a Personal Access Token, or an SSH remote).
+Authentication prefers ``BACKUP_GIT_TOKEN`` (non-interactive; required when
+the app runs as a Windows service). Without a token, the system git
+credential helper is used as a fallback.
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import shutil
@@ -34,6 +36,7 @@ _NETWORK_ERROR_HINTS: tuple[str, ...] = (
     "unable to access",
     "operation timed out",
     "connection timed out",
+    "timed out after",
     "no route to host",
     "network is unreachable",
     "temporary failure in name resolution",
@@ -61,6 +64,8 @@ class BackupConfig:
     repo_dir: Path
     db_path: Path
     target_subdir: str = "procuradoria"
+    token: str = ""
+    timeout_seconds: int = 60
 
     @classmethod
     def from_settings(cls) -> "BackupConfig":
@@ -75,30 +80,94 @@ class BackupConfig:
         target_subdir = str(
             getattr(settings, "BACKUP_GIT_TARGET_SUBDIR", "procuradoria")
         ).strip() or "procuradoria"
+        token = str(getattr(settings, "BACKUP_GIT_TOKEN", "") or "").strip()
+        timeout_seconds = int(getattr(settings, "BACKUP_GIT_TIMEOUT_SECONDS", 60) or 60)
+        if timeout_seconds < 1:
+            timeout_seconds = 60
         return cls(
             remote=remote,
             branch=branch,
             repo_dir=repo_dir,
             db_path=db_path,
             target_subdir=target_subdir,
+            token=token,
+            timeout_seconds=timeout_seconds,
         )
 
 
-def run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``git <args>`` in ``cwd`` and raise :class:`GitError` on failure."""
+def _git_auth_args(token: str) -> list[str]:
+    """Build ``git -c`` args that authenticate without prompting."""
 
-    result = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if not token:
+        return []
+    # GitHub accepts x-access-token + PAT over HTTPS Basic auth.
+    basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    return [
+        "-c",
+        "credential.helper=",
+        "-c",
+        f"http.extraHeader=Authorization: Basic {basic}",
+    ]
+
+
+def _redact_secrets(text: str, token: str) -> str:
+    if token and token in text:
+        return text.replace(token, "***")
+    return text
+
+
+def run_git(
+    args: list[str],
+    cwd: Path,
+    *,
+    config: BackupConfig | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``git <args>`` in ``cwd`` and raise :class:`GitError` on failure.
+
+    When ``config`` is omitted, token/timeout are read from Django settings so
+    callers outside a backup flow still get non-interactive auth + timeout.
+    """
+
+    if config is not None:
+        token = config.token.strip()
+        timeout_seconds = config.timeout_seconds
+    else:
+        token = str(getattr(settings, "BACKUP_GIT_TOKEN", "") or "").strip()
+        timeout_seconds = int(getattr(settings, "BACKUP_GIT_TIMEOUT_SECONDS", 60) or 60)
+    if timeout_seconds < 1:
+        timeout_seconds = 60
+
+    env = os.environ.copy()
+    # Never hang waiting for a TTY / Credential Manager dialog (Windows service).
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    env.pop("GIT_ASKPASS", None)
+    env.pop("SSH_ASKPASS", None)
+
+    cmd = ["git", *_git_auth_args(token), *args]
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(
+            f"git {' '.join(args)} timed out after {timeout_seconds}s\n"
+            "operation timed out"
+        ) from exc
+
     if result.returncode != 0:
+        stdout = _redact_secrets(result.stdout.strip(), token)
+        stderr = _redact_secrets(result.stderr.strip(), token)
         raise GitError(
             f"git {' '.join(args)} (rc={result.returncode})\n"
-            f"stdout: {result.stdout.strip()}\n"
-            f"stderr: {result.stderr.strip()}"
+            f"stdout: {stdout}\n"
+            f"stderr: {stderr}"
         )
     return result
 
@@ -117,7 +186,7 @@ def ensure_repo(config: BackupConfig) -> bool:
     config.repo_dir.parent.mkdir(parents=True, exist_ok=True)
     if _local_repo_exists(config):
         try:
-            run_git(["fetch", "origin"], cwd=config.repo_dir)
+            run_git(["fetch", "origin"], cwd=config.repo_dir, config=config)
         except GitError as exc:
             if is_network_error(exc):
                 logger.warning(
@@ -126,16 +195,32 @@ def ensure_repo(config: BackupConfig) -> bool:
                 )
                 # Best effort: ensure the right branch is checked out locally.
                 try:
-                    run_git(["checkout", config.branch], cwd=config.repo_dir)
+                    run_git(
+                        ["checkout", config.branch],
+                        cwd=config.repo_dir,
+                        config=config,
+                    )
                 except GitError:
-                    run_git(["checkout", "-B", config.branch], cwd=config.repo_dir)
+                    run_git(
+                        ["checkout", "-B", config.branch],
+                        cwd=config.repo_dir,
+                        config=config,
+                    )
                 return False
             raise
         try:
-            run_git(["checkout", config.branch], cwd=config.repo_dir)
-            run_git(["pull", "--ff-only", "origin", config.branch], cwd=config.repo_dir)
+            run_git(["checkout", config.branch], cwd=config.repo_dir, config=config)
+            run_git(
+                ["pull", "--ff-only", "origin", config.branch],
+                cwd=config.repo_dir,
+                config=config,
+            )
         except GitError:
-            run_git(["checkout", "-B", config.branch], cwd=config.repo_dir)
+            run_git(
+                ["checkout", "-B", config.branch],
+                cwd=config.repo_dir,
+                config=config,
+            )
         return True
 
     if config.repo_dir.exists() and any(config.repo_dir.iterdir()):
@@ -148,6 +233,7 @@ def ensure_repo(config: BackupConfig) -> bool:
         run_git(
             ["clone", "--branch", config.branch, config.remote, str(config.repo_dir)],
             cwd=config.repo_dir.parent,
+            config=config,
         )
         return True
     except GitError as exc:
@@ -156,9 +242,13 @@ def ensure_repo(config: BackupConfig) -> bool:
                 "Não foi possível clonar o repositório de backup (sem conexão). "
                 "Conecte a máquina à internet ao menos uma vez para o primeiro backup."
             ) from exc
-        run_git(["init"], cwd=config.repo_dir)
-        run_git(["remote", "add", "origin", config.remote], cwd=config.repo_dir)
-        run_git(["checkout", "-B", config.branch], cwd=config.repo_dir)
+        run_git(["init"], cwd=config.repo_dir, config=config)
+        run_git(
+            ["remote", "add", "origin", config.remote],
+            cwd=config.repo_dir,
+            config=config,
+        )
+        run_git(["checkout", "-B", config.branch], cwd=config.repo_dir, config=config)
         return True
 
 
@@ -272,6 +362,7 @@ def count_unpushed_commits(config: BackupConfig) -> int:
         result = run_git(
             ["rev-list", "--count", f"origin/{config.branch}..HEAD"],
             cwd=config.repo_dir,
+            config=config,
         )
     except GitError:
         return 0
@@ -303,8 +394,8 @@ def execute_backup(config: BackupConfig, *, no_push: bool = False) -> BackupResu
     dump_path = write_dump(config, timestamp)
     sqlite_path = copy_db_binary(config)
 
-    run_git(["add", "-A"], cwd=config.repo_dir)
-    status = run_git(["status", "--porcelain"], cwd=config.repo_dir)
+    run_git(["add", "-A"], cwd=config.repo_dir, config=config)
+    status = run_git(["status", "--porcelain"], cwd=config.repo_dir, config=config)
     has_staged_changes = bool(status.stdout.strip())
 
     committed = False
@@ -312,6 +403,7 @@ def execute_backup(config: BackupConfig, *, no_push: bool = False) -> BackupResu
         run_git(
             ["commit", "-m", f"backup: {timestamp:%Y-%m-%d %H:%M}"],
             cwd=config.repo_dir,
+            config=config,
         )
         committed = True
 
@@ -320,7 +412,11 @@ def execute_backup(config: BackupConfig, *, no_push: bool = False) -> BackupResu
     unpushed_before = count_unpushed_commits(config) if network_ok else 0
     if not no_push and network_ok and unpushed_before > 0:
         try:
-            run_git(["push", "-u", "origin", config.branch], cwd=config.repo_dir)
+            run_git(
+                ["push", "-u", "origin", config.branch],
+                cwd=config.repo_dir,
+                config=config,
+            )
             pushed = True
         except GitError as exc:
             if is_network_error(exc):

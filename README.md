@@ -145,17 +145,19 @@ O comando `backup_git`:
 ### Pré-requisitos
 
 - O Git deve estar instalado e disponível no `PATH` (`git --version`).
-- Configure as credenciais do repositório uma única vez:
+- Gere um **Personal Access Token (PAT)** do GitHub em
+  https://github.com/settings/tokens com permissão `repo` no repositório de
+  backups e configure no `.env` (ou em `packaging/deploy_defaults.env` para o
+  instalador embutir em todos os PCs):
 
-  ```powershell
-  git config --global credential.helper manager
+  ```env
+  BACKUP_GIT_REMOTE=https://github.com/DanielRangel27/backups.git
+  BACKUP_GIT_TOKEN=ghp_seu_token_aqui
+  BACKUP_GIT_TIMEOUT_SECONDS=60
   ```
 
-  Na primeira execução, o Windows abrirá uma tela pedindo o **Personal Access
-  Token (PAT)** do GitHub. Gere o token em
-  https://github.com/settings/tokens com permissão `repo` para o repositório
-  privado e cole quando solicitado. As credenciais ficam armazenadas no
-  Credential Manager.
+  O token é usado de forma não interativa (necessário quando o app roda como
+  serviço Windows). Sem o token, o sync pode ficar esperando login para sempre.
 
 - O repositório de destino é configurado em `.env` via `BACKUP_GIT_REMOTE`
   (padrão: `https://github.com/DanielRangel27/backups.git`).

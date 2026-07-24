@@ -513,12 +513,21 @@ def execute_sync(
             node_id: _fingerprint(records) for node_id, records in remote_nodes.items()
         }
 
-        run_git(["add", "-A"], cwd=config.backup.repo_dir)
-        status = run_git(["status", "--porcelain"], cwd=config.backup.repo_dir)
+        run_git(
+            ["add", "-A"],
+            cwd=config.backup.repo_dir,
+            config=config.backup,
+        )
+        status = run_git(
+            ["status", "--porcelain"],
+            cwd=config.backup.repo_dir,
+            config=config.backup,
+        )
         if status.stdout.strip():
             run_git(
                 ["commit", "-m", f"sync[{config.node_id}]: {timezone.now():%Y-%m-%d %H:%M}"],
                 cwd=config.backup.repo_dir,
+                config=config.backup,
             )
             committed = True
 
@@ -527,6 +536,7 @@ def execute_sync(
                 run_git(
                     ["push", "-u", "origin", config.backup.branch],
                     cwd=config.backup.repo_dir,
+                    config=config.backup,
                 )
                 pushed = True
             except GitError as exc:

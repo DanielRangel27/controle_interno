@@ -223,6 +223,11 @@ BACKUP_GIT_REMOTE = os.getenv(
 BACKUP_GIT_BRANCH = os.getenv("BACKUP_GIT_BRANCH", "main")
 BACKUP_GIT_DIR = Path(os.getenv("BACKUP_GIT_DIR", BASE_DIR / "_backup_repo"))
 BACKUP_GIT_TARGET_SUBDIR = os.getenv("BACKUP_GIT_TARGET_SUBDIR", "procuradoria")
+# GitHub PAT (ou token equivalente) para fetch/push sem prompt interativo.
+# Necessario quando o app roda como servico Windows (LocalSystem).
+BACKUP_GIT_TOKEN = os.getenv("BACKUP_GIT_TOKEN", "").strip()
+# Timeout (segundos) para cada comando git de rede/local; evita UI travada.
+BACKUP_GIT_TIMEOUT_SECONDS = _env_int("BACKUP_GIT_TIMEOUT_SECONDS", 60)
 BACKUP_GIT_AUTO_ON_PROCESS_CHANGE = _env_bool(
     "BACKUP_GIT_AUTO_ON_PROCESS_CHANGE",
     default=False,

@@ -510,11 +510,16 @@ class BackupGitCommandTests(TestCase):
         self.assertIn("backup:", log.stdout)
 
     def test_second_run_with_no_changes_skips_commit(self) -> None:
-        repo_dir = self.tmp_path / "second_run"
-        first, _ = self._run_with_env(repo_dir)
-        self.assertTrue(first.committed)
+        from core.services import git_backup as backup_module
 
-        second, _ = self._run_with_env(repo_dir)
+        repo_dir = self.tmp_path / "second_run"
+        fixed_now = dt.datetime(2026, 1, 15, 12, 0, 0)
+        with patch.object(backup_module, "datetime") as mock_dt:
+            mock_dt.now.return_value = fixed_now
+            first, _ = self._run_with_env(repo_dir)
+            self.assertTrue(first.committed)
+
+            second, _ = self._run_with_env(repo_dir)
         self.assertFalse(
             second.committed,
             "Backup criou commit vazio quando nada mudou.",
@@ -572,12 +577,82 @@ class IsNetworkErrorTests(SimpleTestCase):
         )
         self.assertTrue(is_network_error("Could not resolve host: github.com"))
         self.assertTrue(is_network_error("Failed to connect to github.com port 443"))
+        self.assertTrue(is_network_error("git fetch timed out after 60s"))
 
     def test_ignores_unrelated_messages(self) -> None:
         from core.management.commands.backup_git import is_network_error
 
         self.assertFalse(is_network_error("permission denied (publickey)"))
         self.assertFalse(is_network_error("merge conflict in foo.txt"))
+
+
+class BackupGitAuthTests(SimpleTestCase):
+    def test_auth_args_empty_without_token(self) -> None:
+        from core.services.git_backup import _git_auth_args
+
+        self.assertEqual(_git_auth_args(""), [])
+
+    def test_auth_args_include_basic_header(self) -> None:
+        from core.services.git_backup import _git_auth_args
+
+        args = _git_auth_args("ghp_test_token")
+        self.assertIn("credential.helper=", args)
+        header = next(a for a in args if a.startswith("http.extraHeader="))
+        self.assertIn("Authorization: Basic ", header)
+        self.assertNotIn("ghp_test_token", header)
+
+    @override_settings(BACKUP_GIT_TOKEN="secret-pat", BACKUP_GIT_TIMEOUT_SECONDS=45)
+    def test_from_settings_reads_token_and_timeout(self) -> None:
+        from core.services.git_backup import BackupConfig
+
+        config = BackupConfig.from_settings()
+        self.assertEqual(config.token, "secret-pat")
+        self.assertEqual(config.timeout_seconds, 45)
+
+    def test_run_git_timeout_raises_git_error(self) -> None:
+        from core.services import git_backup as backup_module
+        from core.services.git_backup import BackupConfig, GitError
+
+        config = BackupConfig(
+            remote="https://example.com/repo.git",
+            branch="main",
+            repo_dir=Path("."),
+            db_path=Path("db.sqlite3"),
+            timeout_seconds=1,
+        )
+
+        def slow_run(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=args[0], timeout=1)
+
+        with patch.object(backup_module.subprocess, "run", side_effect=slow_run):
+            with self.assertRaises(GitError) as ctx:
+                backup_module.run_git(["status"], cwd=Path("."), config=config)
+        self.assertIn("timed out after", str(ctx.exception))
+        self.assertTrue(backup_module.is_network_error(ctx.exception))
+
+    def test_run_git_redacts_token_from_errors(self) -> None:
+        from core.services import git_backup as backup_module
+        from core.services.git_backup import BackupConfig, GitError
+
+        config = BackupConfig(
+            remote="https://example.com/repo.git",
+            branch="main",
+            repo_dir=Path("."),
+            db_path=Path("db.sqlite3"),
+            token="super-secret-token",
+            timeout_seconds=30,
+        )
+        fake = subprocess.CompletedProcess(
+            args=["git"],
+            returncode=1,
+            stdout="",
+            stderr="auth failed with super-secret-token",
+        )
+        with patch.object(backup_module.subprocess, "run", return_value=fake):
+            with self.assertRaises(GitError) as ctx:
+                backup_module.run_git(["fetch"], cwd=Path("."), config=config)
+        self.assertNotIn("super-secret-token", str(ctx.exception))
+        self.assertIn("***", str(ctx.exception))
 
 
 def _make_backup_result(**overrides):
