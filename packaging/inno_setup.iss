@@ -4,7 +4,7 @@
 ; nssm.exe esteja presente em packaging\dist\ControleInterno\nssm.exe.
 
 #define AppName "Controle Interno PGM"
-#define AppVersion "1.0.1"
+#define AppVersion "1.0.2"
 ; version.iss e gerado por prepare_bundle.ps1 a partir de controle_interno\version.py
 ; e sobrescreve AppVersion para manter app, instalador e manifesto alinhados.
 #ifexist "version.iss"
