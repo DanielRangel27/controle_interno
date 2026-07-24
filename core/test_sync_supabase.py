@@ -72,6 +72,30 @@ class BuildMergePlanByKeyTests(SimpleTestCase):
         self.assertEqual(len(plan.conflicts), 1)
         self.assertEqual(plan.conflicts[0].remote_node, "estacao-a")
 
+    def test_user_conflict_without_pk_does_not_raise(self) -> None:
+        # Natural-key snapshots omit ``pk``; auth.User has neither nome nor
+        # codigo — _describe must still build object_repr without KeyError.
+        local = [
+            _rec(
+                "auth.user",
+                username="admin",
+                email="a@local",
+                atualizado_em=self.newer,
+            )
+        ]
+        remote = [
+            _rec(
+                "auth.user",
+                username="admin",
+                email="a@remote",
+                atualizado_em=self.newer,
+            )
+        ]
+        plan = build_merge_plan_by_key(local, remote, "estacao-a", self.last_sync)
+        self.assertEqual(len(plan.conflicts), 1)
+        self.assertEqual(plan.conflicts[0].object_repr, "admin")
+        self.assertEqual(plan.conflicts[0].object_pk, "admin")
+
 
 class NaturalKeyApplyTests(TestCase):
     def test_serialize_uses_natural_keys(self) -> None:

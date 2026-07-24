@@ -241,11 +241,20 @@ def _changed_since(updated_at: datetime | None, last_sync_at: datetime | None) -
 
 
 def _describe(record: Record) -> str:
+    """Human-readable label for a serialized record (Git or Supabase).
+
+    Supabase snapshots use natural primary keys, so ``pk`` may be absent;
+    fall back to username / business-key fields before the numeric id.
+    """
+
     fields = record.get("fields", {})
-    for candidate in ("numero_processo", "nome", "codigo"):
+    for candidate in ("numero_processo", "nome", "codigo", "username"):
         if fields.get(candidate):
             return str(fields[candidate])[:255]
-    return f"{record['model']}#{record['pk']}"
+    pk = record.get("pk")
+    if pk is not None:
+        return f"{record['model']}#{pk}"
+    return str(record.get("model", "?"))[:255]
 
 
 # --------------------------------------------------------------------------- #
