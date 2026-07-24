@@ -80,6 +80,37 @@ class BuildMergePlanTests(SimpleTestCase):
         plan = build_merge_plan(local, remote, "estacao-a", None)
         self.assertEqual(len(plan.conflicts), 1)
 
+    def test_stale_divergence_keeps_local_without_conflict(self) -> None:
+        # Both timestamps are older than last_sync: typical after the user
+        # already chose "keep local" and neither side edited again.
+        local = [_record("geral.processogeral", 1, observacoes="mine", atualizado_em=self.older)]
+        remote = [_record("geral.processogeral", 1, observacoes="theirs", atualizado_em=self.older)]
+        plan = build_merge_plan(local, remote, "estacao-a", self.last_sync)
+        self.assertEqual(plan.to_apply, [])
+        self.assertEqual(plan.conflicts, [])
+
+    def test_last_login_only_difference_is_ignored(self) -> None:
+        local = [
+            _record(
+                "auth.user",
+                1,
+                username="admin",
+                email="a@x",
+                last_login="2026-06-01T10:00:00+00:00",
+            )
+        ]
+        remote = [
+            _record(
+                "auth.user",
+                1,
+                username="admin",
+                email="a@x",
+                last_login="2026-06-20T10:00:00+00:00",
+            )
+        ]
+        plan = build_merge_plan(local, remote, "estacao-a", self.last_sync)
+        self.assertEqual(plan.to_apply, [])
+        self.assertEqual(plan.conflicts, [])
 
 def _git_env() -> dict[str, str]:
     env = os.environ.copy()
@@ -237,10 +268,45 @@ class ExecuteSyncTests(TestCase):
         self._run_sync(config)
 
         conflict = SyncConflict.objects.get(resolved=False)
+        before = proc.atualizado_em
         self.assertTrue(resolve_conflict(conflict.pk, "local"))
         proc.refresh_from_db()
         self.assertEqual(proc.observacoes, "local")
+        self.assertGreaterEqual(proc.atualizado_em, before)
 
+    def test_resolved_conflict_is_not_recreated_with_same_remote(self) -> None:
+        from core.models import SyncConflict, SyncResolution
+        from core.services.sync_git import ConflictInfo, _record_conflicts
+
+        SyncConflict.objects.create(
+            model_label="geral.processogeral",
+            object_pk="1",
+            remote_node="estacao-a",
+            local_data=_record("geral.processogeral", 1, observacoes="mine"),
+            remote_data=_record("geral.processogeral", 1, observacoes="theirs"),
+            resolution=SyncResolution.LOCAL,
+            resolved=True,
+            resolved_at=timezone.now(),
+        )
+        again = [
+            ConflictInfo(
+                model_label="geral.processogeral",
+                object_pk="1",
+                object_repr="1",
+                remote_node="estacao-a",
+                local_record=_record("geral.processogeral", 1, observacoes="mine"),
+                remote_record=_record(
+                    "geral.processogeral",
+                    1,
+                    observacoes="theirs",
+                    last_login="ignored",
+                ),
+                local_updated_at=None,
+                remote_updated_at=None,
+            )
+        ]
+        self.assertEqual(_record_conflicts(again), 0)
+        self.assertEqual(SyncConflict.objects.filter(resolved=False).count(), 0)
 
 class SyncStatusTests(TestCase):
     @override_settings(SYNC_ENABLED=True, SYNC_NODE_ID="maquina-x", SYNC_NODE_ROLE="server")

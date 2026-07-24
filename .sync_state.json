@@ -1,4 +1,6 @@
 {
-  "last_sync_at": "2026-07-23T17:37:25.000664+00:00",
-  "remote_nodes": {}
+  "last_sync_at": "2026-07-24T14:37:13.405981+00:00",
+  "remote_nodes": {
+    "DA-0": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  }
 }

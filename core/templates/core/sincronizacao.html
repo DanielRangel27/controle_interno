@@ -79,6 +79,16 @@
         </div>
       </div>
       <p style="margin:0.5rem 0 0; color: var(--color-fg-muted);">
+        {% if supabase_status.enabled and supabase_status.configured %}
+          Sincronização automática a cada {{ supabase_status.interval_seconds }} segundos
+          enquanto o sistema estiver em execução.
+        {% elif supabase_status.enabled %}
+          Sincronização automática ativada, mas a URL do hub ainda não está configurada.
+        {% else %}
+          Sincronização automática desativada no .env.
+        {% endif %}
+      </p>
+      <p style="margin:0.5rem 0 0; color: var(--color-fg-muted);">
         {% if supabase_status.last_sync_at %}
           Última sincronização: {{ supabase_status.last_sync_at|date:"d/m/Y H:i" }}
         {% else %}
@@ -90,7 +100,7 @@
           {% csrf_token %}
           <button type="submit" class="btn btn--primary"
                   {% if not supabase_status.enabled %}disabled{% endif %}>
-            Sincronizar com o Supabase
+            Sincronizar agora
           </button>
         </form>
       </div>

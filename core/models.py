@@ -196,8 +196,10 @@ class SyncConflict(models.Model):
     def diff_rows(self) -> list[dict[str, object]]:
         """Return only the fields that differ between the two versions."""
 
-        local_fields = (self.local_data or {}).get("fields", {})
-        remote_fields = (self.remote_data or {}).get("fields", {})
+        from core.services.sync_git import fields_for_merge
+
+        local_fields = fields_for_merge((self.local_data or {}).get("fields", {}))
+        remote_fields = fields_for_merge((self.remote_data or {}).get("fields", {}))
         keys = sorted(set(local_fields) | set(remote_fields))
         rows: list[dict[str, object]] = []
         for key in keys:

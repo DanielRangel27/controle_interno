@@ -46,6 +46,7 @@ from .sync_git import (
     _fingerprint,
     _record_conflicts,
     _record_updated_at,
+    records_content_equal,
 )
 from .sync_git import execute_sync as execute_git_sync
 
@@ -162,10 +163,11 @@ def build_merge_plan_by_key(
     """Compare local and one remote node's records, matched by business key.
 
     Same conservative rules as the Git merge: a record changed only remotely is
-    applied, one changed only locally is kept, and one changed on both sides
-    (or when we cannot tell) becomes a manual conflict. The difference is the
-    matching is by business key, so records created independently on two
-    databases are recognized as the same instead of colliding on ``pk``.
+    applied, one changed only locally is kept, a stale divergence (neither side
+    changed since last sync) keeps local, and one changed on both sides (or
+    when we cannot tell) becomes a manual conflict. Matching is by business
+    key, so records created independently on two databases are recognized as
+    the same instead of colliding on ``pk``.
     """
 
     plan = MergePlan()
@@ -180,7 +182,7 @@ def build_merge_plan_by_key(
             plan.to_apply.append(remote_rec)
             continue
 
-        if local_rec.get("fields") == remote_rec.get("fields"):
+        if records_content_equal(local_rec, remote_rec):
             continue
 
         local_updated = _record_updated_at(local_rec)
@@ -190,6 +192,8 @@ def build_merge_plan_by_key(
         if remote_changed and not local_changed:
             plan.to_apply.append(remote_rec)
         elif local_changed and not remote_changed:
+            continue
+        elif not local_changed and not remote_changed:
             continue
         else:
             plan.conflicts.append(

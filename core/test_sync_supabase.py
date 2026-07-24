@@ -80,7 +80,7 @@ class BuildMergePlanByKeyTests(SimpleTestCase):
                 "auth.user",
                 username="admin",
                 email="a@local",
-                atualizado_em=self.newer,
+                password="x",
             )
         ]
         remote = [
@@ -88,7 +88,7 @@ class BuildMergePlanByKeyTests(SimpleTestCase):
                 "auth.user",
                 username="admin",
                 email="a@remote",
-                atualizado_em=self.newer,
+                password="y",
             )
         ]
         plan = build_merge_plan_by_key(local, remote, "estacao-a", self.last_sync)
@@ -96,6 +96,51 @@ class BuildMergePlanByKeyTests(SimpleTestCase):
         self.assertEqual(plan.conflicts[0].object_repr, "admin")
         self.assertEqual(plan.conflicts[0].object_pk, "admin")
 
+    def test_user_last_login_only_is_not_a_conflict(self) -> None:
+        local = [
+            _rec(
+                "auth.user",
+                username="admin",
+                email="a@x",
+                password="same",
+                last_login="2026-06-01T10:00:00+00:00",
+            )
+        ]
+        remote = [
+            _rec(
+                "auth.user",
+                username="admin",
+                email="a@x",
+                password="same",
+                last_login="2026-06-20T10:00:00+00:00",
+            )
+        ]
+        plan = build_merge_plan_by_key(local, remote, "estacao-a", self.last_sync)
+        self.assertEqual(plan.conflicts, [])
+        self.assertEqual(plan.to_apply, [])
+
+    def test_stale_divergence_keeps_local(self) -> None:
+        local = [
+            _rec(
+                "geral.processogeral",
+                numero_processo="9/26",
+                ano=2026,
+                observacoes="mine",
+                atualizado_em=self.older,
+            )
+        ]
+        remote = [
+            _rec(
+                "geral.processogeral",
+                numero_processo="9/26",
+                ano=2026,
+                observacoes="theirs",
+                atualizado_em=self.older,
+            )
+        ]
+        plan = build_merge_plan_by_key(local, remote, "estacao-a", self.last_sync)
+        self.assertEqual(plan.to_apply, [])
+        self.assertEqual(plan.conflicts, [])
 
 class NaturalKeyApplyTests(TestCase):
     def test_serialize_uses_natural_keys(self) -> None:
@@ -224,3 +269,47 @@ class FallbackTests(TestCase):
         ):
             with self.assertRaises(CommandError):
                 execute_supabase_sync(config)
+
+
+class AutoSyncLoopTests(TestCase):
+    def tearDown(self) -> None:
+        from core.services.supabase_auto_sync import reset_auto_sync_state
+
+        reset_auto_sync_state()
+        super().tearDown()
+
+    @override_settings(SUPABASE_SYNC_ENABLED=False, SUPABASE_DB_URL="")
+    def test_disabled_does_not_start(self) -> None:
+        from core.services import supabase_auto_sync as auto
+
+        auto.reset_auto_sync_state()
+        self.assertFalse(auto.start_auto_sync())
+        self.assertFalse(auto.is_auto_sync_running())
+
+    @override_settings(
+        SUPABASE_SYNC_ENABLED=True,
+        SUPABASE_DB_URL="postgresql://u:p@localhost:5432/db",
+        SUPABASE_SYNC_INTERVAL_SECONDS=5,
+    )
+    def test_start_is_idempotent(self) -> None:
+        from core.services import supabase_auto_sync as auto
+
+        auto.reset_auto_sync_state()
+        with patch.object(auto, "_should_start", return_value=True), patch.object(
+            auto, "_run_once"
+        ):
+            self.assertTrue(auto.start_auto_sync())
+            self.assertTrue(auto.is_auto_sync_running())
+            self.assertFalse(auto.start_auto_sync())
+            auto.stop_auto_sync()
+        self.assertFalse(auto.is_auto_sync_running())
+
+    @override_settings(
+        SUPABASE_SYNC_ENABLED=True,
+        SUPABASE_DB_URL="postgresql://u:p@localhost:5432/db",
+    )
+    def test_should_start_skips_management_commands(self) -> None:
+        from core.services import supabase_auto_sync as auto
+
+        with patch.object(auto, "_management_command", return_value="migrate"):
+            self.assertFalse(auto._should_start())

@@ -12,6 +12,7 @@ exchanges data with the other nodes through the shared Git repository:
      - record present only on a remote node   -> import it;
      - record changed only remotely           -> apply the remote version;
      - record changed only locally             -> keep local (already there);
+     - neither side changed but still differ   -> keep local (stale divergence);
      - record changed on both sides            -> conflict (never overwrite).
 4. Apply the non-conflicting remote changes inside a transaction, persist the
    conflicts as :class:`core.models.SyncConflict` rows for manual resolution,
@@ -170,6 +171,32 @@ def _fingerprint(records: list[Record]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+# Fields that change without representing a real business edit. Comparing them
+# would re-open conflicts on every sync (e.g. auth.User.last_login).
+_MERGE_IGNORED_FIELDS: frozenset[str] = frozenset(
+    {
+        "atualizado_em",
+        "criado_em",
+        "last_login",
+        "date_joined",
+    }
+)
+
+
+def fields_for_merge(fields: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the subset of fields that matter for merge equality."""
+
+    if not fields:
+        return {}
+    return {k: v for k, v in fields.items() if k not in _MERGE_IGNORED_FIELDS}
+
+
+def records_content_equal(left: Record, right: Record) -> bool:
+    """True when both records carry the same business payload."""
+
+    return fields_for_merge(left.get("fields")) == fields_for_merge(right.get("fields"))
+
+
 # --------------------------------------------------------------------------- #
 # Pure merge logic (unit-tested without any Git/IO)
 # --------------------------------------------------------------------------- #
@@ -187,6 +214,10 @@ def build_merge_plan(
     considered "changed" on a side when its ``atualizado_em`` is newer than
     that moment. When we cannot tell (missing timestamp or no previous sync)
     we err on the side of flagging a conflict rather than overwriting data.
+
+    When neither side changed since ``last_sync_at`` but the payloads still
+    differ (typical after the user already chose "keep local"), keep local
+    instead of re-opening a conflict on every sync.
     """
 
     plan = MergePlan()
@@ -203,8 +234,8 @@ def build_merge_plan(
             continue
 
         local_updated = _record_updated_at(local_rec)
-        if local_rec.get("fields") == remote_rec.get("fields"):
-            continue  # Identical content, nothing to do.
+        if records_content_equal(local_rec, remote_rec):
+            continue  # Identical business content, nothing to do.
 
         local_changed = _changed_since(local_updated, last_sync_at)
         remote_changed = _changed_since(remote_updated, last_sync_at)
@@ -213,6 +244,9 @@ def build_merge_plan(
             plan.to_apply.append(remote_rec)
         elif local_changed and not remote_changed:
             continue  # Local is newer; keep it and let it be pushed out.
+        elif not local_changed and not remote_changed:
+            # Stale divergence after a prior resolution: keep local.
+            continue
         else:
             # Both sides changed (or we cannot tell): manual resolution.
             plan.conflicts.append(
@@ -372,20 +406,42 @@ def _last_sync_at(state: dict[str, Any]) -> datetime | None:
 
 
 def _record_conflicts(conflicts: list[ConflictInfo]) -> int:
-    """Persist conflicts as SyncConflict rows, skipping duplicates."""
+    """Persist conflicts as SyncConflict rows, skipping duplicates.
+
+    Also skips a conflict when the same pair was already resolved and the
+    remote payload has not changed since then — otherwise every sync would
+    recreate the row after the user clicked "Manter local" / "Aplicar remota".
+    """
 
     from core.models import SyncConflict, SyncResolution
 
     created = 0
     for c in conflicts:
-        exists = SyncConflict.objects.filter(
+        pending = SyncConflict.objects.filter(
             model_label=c.model_label,
             object_pk=c.object_pk,
             remote_node=c.remote_node,
             resolved=False,
         ).exists()
-        if exists:
+        if pending:
             continue
+
+        already_resolved = (
+            SyncConflict.objects.filter(
+                model_label=c.model_label,
+                object_pk=c.object_pk,
+                remote_node=c.remote_node,
+                resolved=True,
+            )
+            .order_by("-resolved_at", "-id")
+            .first()
+        )
+        if already_resolved is not None and records_content_equal(
+            already_resolved.remote_data or {},
+            c.remote_record,
+        ):
+            continue
+
         SyncConflict.objects.create(
             model_label=c.model_label,
             object_pk=c.object_pk,
@@ -543,12 +599,67 @@ def get_sync_status() -> SyncStatus:
     )
 
 
+def _is_natural_key_record(record: Record | None) -> bool:
+    """True for Django natural-key fixtures (no numeric ``pk``)."""
+
+    if not record:
+        return False
+    if "pk" not in record:
+        return True
+    pk = record.get("pk")
+    return isinstance(pk, (list, tuple))
+
+
+def _touch_local_record(conflict: Any) -> None:
+    """Bump ``atualizado_em`` so "keep local" wins on other nodes next sync."""
+
+    local_data = conflict.local_data or {}
+    model_label = str(conflict.model_label)
+    try:
+        model = apps.get_model(model_label)
+    except LookupError:
+        return
+
+    obj = None
+    pk = local_data.get("pk")
+    if pk is not None and not isinstance(pk, (list, tuple)):
+        obj = model.objects.filter(pk=pk).first()
+    if obj is None and str(conflict.object_pk).isdigit():
+        obj = model.objects.filter(pk=int(conflict.object_pk)).first()
+    if obj is None:
+        # Natural-key lookup from the stored local payload.
+        fields = local_data.get("fields") or {}
+        if model_label.lower() == "auth.user" and fields.get("username"):
+            obj = model.objects.filter(username=fields["username"]).first()
+        elif hasattr(model, "natural_key") or hasattr(model.objects, "get_by_natural_key"):
+            try:
+                from core.services.sync_supabase import BUSINESS_KEYS
+
+                key_fields = BUSINESS_KEYS.get(model_label.lower())
+                if key_fields:
+                    lookup = {name: fields.get(name) for name in key_fields}
+                    if all(v is not None for v in lookup.values()):
+                        obj = model.objects.filter(**lookup).first()
+            except Exception:  # pragma: no cover - defensive
+                obj = None
+
+    if obj is None:
+        return
+    # ``auto_now`` on TimestampedModel bumps ``atualizado_em``.
+    obj.save()
+
+
 def resolve_conflict(conflict_id: int, resolution: str) -> bool:
     """Apply a manual conflict resolution and mark the row as resolved.
 
     ``resolution`` is ``'local'`` (keep current DB) or ``'remote'`` (apply the
     stored remote version). Returns ``True`` when a pending conflict was
     resolved.
+
+    Supabase conflicts use natural-key fixtures (no numeric ``pk``); those are
+    applied with :func:`apply_records_natural`. Choosing local also touches the
+    row so the next hub sync publishes a fresher timestamp and other nodes can
+    converge.
     """
 
     from core.models import SyncConflict, SyncResolution
@@ -561,9 +672,21 @@ def resolve_conflict(conflict_id: int, resolution: str) -> bool:
     except SyncConflict.DoesNotExist:
         return False
 
-    model_order = list(getattr(settings, "SYNC_MODELS", []))
     if resolution == SyncResolution.REMOTE:
-        apply_records([conflict.remote_data], model_order)
+        remote = conflict.remote_data or {}
+        if _is_natural_key_record(remote):
+            from core.services.sync_supabase import apply_records_natural
+
+            model_order = list(
+                getattr(settings, "SUPABASE_SYNC_MODELS", None)
+                or getattr(settings, "SYNC_MODELS", [])
+            )
+            apply_records_natural([remote], model_order)
+        else:
+            model_order = list(getattr(settings, "SYNC_MODELS", []))
+            apply_records([remote], model_order)
+    else:
+        _touch_local_record(conflict)
 
     conflict.resolution = resolution
     conflict.resolved = True
