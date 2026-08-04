@@ -17,7 +17,9 @@ import base64
 import logging
 import os
 import shutil
+import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -216,6 +218,20 @@ def _local_repo_exists(config: BackupConfig) -> bool:
     return (config.repo_dir / ".git").is_dir()
 
 
+def _is_valid_repo(config: BackupConfig) -> bool:
+    """Return True when git itself recognizes ``repo_dir`` as a repository.
+
+    A half-deleted ``.git`` folder still passes :func:`_local_repo_exists` but
+    makes every later command fail with "not a git repository".
+    """
+
+    try:
+        run_git(["rev-parse", "--git-dir"], cwd=config.repo_dir, config=config)
+        return True
+    except GitError:
+        return False
+
+
 def _repo_has_commits(config: BackupConfig) -> bool:
     """Return True when the local repo has at least one commit."""
 
@@ -230,8 +246,23 @@ def _repo_has_commits(config: BackupConfig) -> bool:
         return False
 
 
+def _force_remove(func, path, exc_info) -> None:
+    """``shutil.rmtree`` handler that clears the read-only bit git sets."""
+
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
 def _remove_repo_dir(repo_dir: Path) -> None:
-    """Delete a broken/empty local backup clone so it can be recloned."""
+    """Delete a broken/empty local backup clone so it can be recloned.
+
+    Windows keeps a lock on the directory while any process still has it as
+    its working directory (typically a stuck ``git`` child). When deletion is
+    impossible we move the directory aside instead of failing the whole sync.
+    """
 
     if not repo_dir.exists():
         return
@@ -239,7 +270,87 @@ def _remove_repo_dir(repo_dir: Path) -> None:
         "removing broken backup repo before reclone",
         extra={"repo_dir": str(repo_dir)},
     )
-    shutil.rmtree(repo_dir, ignore_errors=False)
+    for attempt in range(3):
+        try:
+            shutil.rmtree(repo_dir, onerror=_force_remove)
+        except OSError:
+            pass
+        if not repo_dir.exists():
+            return
+        time.sleep(0.5 * (attempt + 1))
+
+    aside = repo_dir.with_name(f"{repo_dir.name}.broken-{datetime.now():%Y%m%d%H%M%S}")
+    try:
+        repo_dir.rename(aside)
+        logger.warning(
+            "backup repo locked; moved aside instead of deleting",
+            extra={"repo_dir": str(repo_dir), "moved_to": str(aside)},
+        )
+        return
+    except OSError as exc:
+        raise CommandError(
+            f"O repositório local de backup ({repo_dir}) está bloqueado por "
+            "outro processo e não pôde ser removido. Pare o serviço "
+            "'ControleInterno', encerre processos 'git.exe' pendentes e tente "
+            f"novamente. Detalhe: {exc}"
+        ) from exc
+
+
+def _repair_empty_repo(config: BackupConfig) -> bool:
+    """Populate an empty local clone from the remote without deleting it.
+
+    Avoids the Windows file-lock problem of removing the directory: the repo
+    already exists, so we only need to fetch and materialize the branch.
+    """
+
+    try:
+        run_git(
+            ["remote", "set-url", "origin", config.remote],
+            cwd=config.repo_dir,
+            config=config,
+        )
+    except GitError:
+        try:
+            run_git(
+                ["remote", "add", "origin", config.remote],
+                cwd=config.repo_dir,
+                config=config,
+            )
+        except GitError:
+            return False
+
+    try:
+        run_git(
+            ["fetch", "origin", config.branch],
+            cwd=config.repo_dir,
+            config=config,
+        )
+        run_git(
+            ["checkout", "-B", config.branch, f"origin/{config.branch}"],
+            cwd=config.repo_dir,
+            config=config,
+        )
+    except GitError as exc:
+        logger.warning(
+            "could not repair empty backup repo in place",
+            extra={"error": str(exc)},
+        )
+        return False
+    return True
+
+
+def _auth_error_message(config: BackupConfig, exc: GitError) -> str:
+    """Human readable hint for credential/permission failures."""
+
+    if not config.token:
+        detail = "BACKUP_GIT_TOKEN não está definido no .env."
+    else:
+        detail = (
+            "O token configurado em BACKUP_GIT_TOKEN foi recusado pelo GitHub. "
+            "Verifique se ele tem permissão de escrita (scope 'repo' ou "
+            "'Contents: Read and write') no repositório de backup."
+        )
+    return f"Acesso negado ao repositório de backup. {detail} Detalhe: {exc}"
 
 
 def _clone_remote(config: BackupConfig) -> bool:
@@ -266,17 +377,15 @@ def _clone_remote(config: BackupConfig) -> bool:
         # Clean up partial clone directories so the next attempt starts fresh.
         if config.repo_dir.exists():
             shutil.rmtree(config.repo_dir, ignore_errors=True)
+        if is_auth_error(exc):
+            raise CommandError(_auth_error_message(config, exc)) from exc
         if is_network_error(exc):
             raise CommandError(
                 "Não foi possível clonar o repositório de backup (sem conexão). "
                 "Conecte a máquina à internet ao menos uma vez para o primeiro backup."
             ) from exc
-        hint = ""
-        if not config.token:
-            hint = " Defina BACKUP_GIT_TOKEN no .env (PAT com permissão repo)."
         raise CommandError(
-            "Não foi possível clonar o repositório de backup."
-            f"{hint} Detalhe: {exc}"
+            f"Não foi possível clonar o repositório de backup. Detalhe: {exc}"
         ) from exc
 
 
@@ -309,14 +418,38 @@ def ensure_repo(config: BackupConfig) -> bool:
     """
 
     config.repo_dir.parent.mkdir(parents=True, exist_ok=True)
-    if _local_repo_exists(config) and not _repo_has_commits(config):
-        # Empty/broken clone left by a previous failed sync (e.g. missing token).
+    if _local_repo_exists(config) and not _is_valid_repo(config):
+        # Corrupt/half-deleted ``.git``: nothing can be repaired in place.
         _remove_repo_dir(config.repo_dir)
+
+    if _local_repo_exists(config) and not _repo_has_commits(config):
+        # Empty clone left by a previous failed sync (missing/denied token).
+        # Repair it in place: deleting fails on Windows while any process still
+        # holds the directory open.
+        if _repair_empty_repo(config):
+            return True
+        try:
+            run_git(["fetch", "origin"], cwd=config.repo_dir, config=config)
+        except GitError as exc:
+            if is_auth_error(exc):
+                raise CommandError(_auth_error_message(config, exc)) from exc
+            if is_network_error(exc):
+                logger.warning(
+                    "backup offline: empty local repo kept until remote is reachable",
+                    extra={"error": str(exc)},
+                )
+                return False
+            raise
+        # Remote reachable but still no branch (empty repository): the first
+        # commit below creates it, so leave the unborn HEAD alone.
+        return True
 
     if _local_repo_exists(config):
         try:
             run_git(["fetch", "origin"], cwd=config.repo_dir, config=config)
         except GitError as exc:
+            if is_auth_error(exc):
+                raise CommandError(_auth_error_message(config, exc)) from exc
             if is_network_error(exc):
                 logger.warning(
                     "backup offline: cannot reach remote, using local repo only",

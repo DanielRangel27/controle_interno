@@ -8,4 +8,4 @@ update manifest never drift apart. Bump this value for every release.
 
 from __future__ import annotations
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"

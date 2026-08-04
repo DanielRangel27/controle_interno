@@ -1,7 +1,8 @@
 {
-  "last_sync_at": "2026-07-24T14:40:56.597828+00:00",
+  "last_sync_at": "2026-08-04T11:19:37.933770+00:00",
   "remote_nodes": {
     "DA-0": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "Servidor": "a09dfb3b06d8052cef5dbd489f0570442de41b38a4b18efd5985cc25b6372b18"
+    "Servidor": "9e320740a347306d869b9428c51d5e5fb9d874894e6a31385c809599268d1881",
+    "AMANDAPGM": "4a9f100a5bfbeddc2582a331a43382b31c9854f828886c36e685586ccf4de346"
   }
 }
