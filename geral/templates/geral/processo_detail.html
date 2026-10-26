@@ -9,7 +9,9 @@
       <h1>Processo {{ processo.numero_processo }} <small style="color: var(--color-fg-muted);">/ {{ processo.ano }}</small></h1>
     </div>
     <div>
-      <a class="btn btn--primary" href="{% url 'geral:editar' processo.pk %}">Editar</a>
+      {% if acesso.pode_editar %}
+        <a class="btn btn--primary" href="{% url 'geral:editar' processo.pk %}">Editar</a>
+      {% endif %}
     </div>
   </section>
 

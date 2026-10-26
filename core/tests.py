@@ -1139,7 +1139,10 @@ class CoreSearchViewTests(TestCase):
         from core.models import Assunto, Modulo
         from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
 
+        from accounts.permissions import GRUPO_ADMINISTRATIVO, definir_nivel
+
         cls.user = get_user_model().objects.create_user(username="u", password="x")
+        definir_nivel(cls.user, GRUPO_ADMINISTRATIVO)
         cls.assunto = Assunto.objects.create(nome="X", modulo=Modulo.FAZENDARIA)
         ProcessoFazendaria.objects.create(
             numero_processo="ABC123/26",
@@ -1265,7 +1268,10 @@ class DistribuicaoPDFViewTests(TestCase):
         from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
         from geral.models import ProcessoGeral, SituacaoGeral
 
+        from accounts.permissions import GRUPO_ADMINISTRATIVO, definir_nivel
+
         cls.user = get_user_model().objects.create_user(username="dist", password="x")
+        definir_nivel(cls.user, GRUPO_ADMINISTRATIVO)
         cls.procurador = Procurador.objects.create(
             nome="Dr. Responsável", modulo=Modulo.AMBOS
         )
@@ -1399,7 +1405,10 @@ class DistribuicaoViewTests(TestCase):
         from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
         from geral.models import ProcessoGeral, SituacaoGeral
 
+        from accounts.permissions import GRUPO_ADMINISTRATIVO, definir_nivel
+
         cls.user = get_user_model().objects.create_user(username="dist_list", password="x")
+        definir_nivel(cls.user, GRUPO_ADMINISTRATIVO)
         Procurador.objects.create(nome="Dr. Lista", modulo=Modulo.AMBOS)
         ProcessoFazendaria.objects.create(
             numero_processo="710/26",

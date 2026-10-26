@@ -1,0 +1,25 @@
+{% extends "core/base.html" %}
+
+{% block title %}Acesso negado - Controle Interno{% endblock %}
+
+{% block content %}
+  <article class="card" style="max-width: 560px; margin: 32px auto; text-align: center;">
+    <h1 style="margin-top:0;">Acesso negado</h1>
+    {% if acesso.nivel %}
+      <p style="color: var(--color-fg-muted);">
+        Seu nível de acesso (<strong>{{ acesso.nivel_label }}</strong>) não permite
+        acessar esta página ou executar esta ação.
+      </p>
+      <a class="btn btn--primary" href="{% url 'core:dashboard' %}">Voltar ao início</a>
+    {% else %}
+      <p style="color: var(--color-fg-muted);">
+        Sua conta ainda não tem um nível de acesso definido.
+        Solicite ao administrador que defina seu nível (Administrativo ou Advogado).
+      </p>
+      <form method="post" action="{% url 'logout' %}" style="margin:0;">
+        {% csrf_token %}
+        <button type="submit" class="btn btn--primary">Sair</button>
+      </form>
+    {% endif %}
+  </article>
+{% endblock %}

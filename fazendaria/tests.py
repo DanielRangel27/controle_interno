@@ -157,6 +157,9 @@ class ProcessoExportViewTests(TestCase):
         cls.user = get_user_model().objects.create_user(
             username="exportador", password="x"
         )
+        from accounts.permissions import GRUPO_ADVOGADO, definir_nivel
+
+        definir_nivel(cls.user, GRUPO_ADVOGADO)
         cls.assunto = Assunto.objects.create(
             nome="Assunto Z", modulo=Modulo.FAZENDARIA
         )

@@ -8,11 +8,11 @@ from typing import Any
 from datetime import date
 
 from django.contrib import messages
-from django.contrib.auth.mixins import LoginRequiredMixin
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse_lazy
 from django.views.generic import CreateView, DetailView, ListView, UpdateView, View
 
+from accounts.permissions import PodeEditarProcessosMixin, PodeVerProcessosMixin
 from core.exporters import export_csv, export_xlsx
 
 from .forms import FiltroProcessoForm, ProcessoGeralForm
@@ -28,7 +28,7 @@ from .services import (
 logger = logging.getLogger(__name__)
 
 
-class ProcessoListView(LoginRequiredMixin, ListView):
+class ProcessoListView(PodeVerProcessosMixin, ListView):
     template_name = "geral/processo_list.html"
     context_object_name = "processos"
     paginate_by = 25
@@ -59,7 +59,7 @@ class ProcessoListView(LoginRequiredMixin, ListView):
         return f"{prefix}{encoded}" if encoded else ""
 
 
-class ProcessoDetailView(LoginRequiredMixin, DetailView):
+class ProcessoDetailView(PodeVerProcessosMixin, DetailView):
     model = ProcessoGeral
     template_name = "geral/processo_detail.html"
     context_object_name = "processo"
@@ -79,7 +79,7 @@ class ProcessoDetailView(LoginRequiredMixin, DetailView):
         )
 
 
-class ProcessoCreateView(LoginRequiredMixin, CreateView):
+class ProcessoCreateView(PodeEditarProcessosMixin, CreateView):
     model = ProcessoGeral
     form_class = ProcessoGeralForm
     template_name = "geral/processo_form.html"
@@ -106,7 +106,7 @@ class ProcessoCreateView(LoginRequiredMixin, CreateView):
         return ctx
 
 
-class ProcessoUpdateView(LoginRequiredMixin, UpdateView):
+class ProcessoUpdateView(PodeEditarProcessosMixin, UpdateView):
     model = ProcessoGeral
     form_class = ProcessoGeralForm
     template_name = "geral/processo_form.html"
@@ -130,7 +130,7 @@ class ProcessoUpdateView(LoginRequiredMixin, UpdateView):
         return ctx
 
 
-class ProcessoExportView(LoginRequiredMixin, View):
+class ProcessoExportView(PodeVerProcessosMixin, View):
     """Stream the filtered queryset as CSV or XLSX."""
 
     def get(self, request: HttpRequest, formato: str) -> HttpResponse:

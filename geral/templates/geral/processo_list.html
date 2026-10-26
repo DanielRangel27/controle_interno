@@ -14,7 +14,9 @@
       <a class="btn" href="{% url 'geral:exportar' 'csv' %}{{ export_query }}" title="Baixar CSV com os filtros atuais">CSV</a>
       <a class="btn" href="{% url 'geral:exportar' 'xlsx' %}{{ export_query }}" title="Baixar XLSX com os filtros atuais">XLSX</a>
       <a class="btn btn--ghost" href="{% url 'core:relatorio_geral' %}">Relatório</a>
-      <a class="btn btn--primary" href="{% url 'geral:criar' %}">+ Novo processo</a>
+      {% if acesso.pode_editar %}
+        <a class="btn btn--primary" href="{% url 'geral:criar' %}">+ Novo processo</a>
+      {% endif %}
     </div>
   </section>
 
@@ -139,7 +141,11 @@
                 {% empty %}-{% endfor %}
               </td>
               <td>
-                <a class="btn btn--sm" href="{% url 'geral:editar' processo.pk %}">Editar</a>
+                {% if acesso.pode_editar %}
+                  <a class="btn btn--sm" href="{% url 'geral:editar' processo.pk %}">Editar</a>
+                {% else %}
+                  <a class="btn btn--sm" href="{% url 'geral:detalhe' processo.pk %}">Ver</a>
+                {% endif %}
               </td>
             </tr>
           {% endfor %}
@@ -163,7 +169,9 @@
   {% else %}
     <div class="card empty-state">
       <p>Nenhum processo encontrado com os filtros atuais.</p>
-      <a class="btn btn--primary" href="{% url 'geral:criar' %}">Cadastrar o primeiro</a>
+      {% if acesso.pode_editar %}
+        <a class="btn btn--primary" href="{% url 'geral:criar' %}">Cadastrar o primeiro</a>
+      {% endif %}
     </div>
   {% endif %}
 {% endblock %}

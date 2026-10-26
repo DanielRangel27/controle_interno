@@ -137,6 +137,9 @@ class AuditLogActorTests(TestCase):
         # Allow LoginRequiredMixin to pass.
         self.user.is_active = True
         self.user.save()
+        from accounts.permissions import GRUPO_ADMINISTRATIVO, definir_nivel
+
+        definir_nivel(self.user, GRUPO_ADMINISTRATIVO)
         self.client.login(username="editor", password="Senha-muito-forte-123")
 
     def test_create_via_view_records_actor(self) -> None:

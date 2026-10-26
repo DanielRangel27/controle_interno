@@ -30,7 +30,9 @@
         </div>
         <div class="module-card__actions">
           <a class="btn btn--primary" href="{% url summary.list_url_name %}">Abrir lista</a>
-          <a class="btn" href="{% url summary.create_url_name %}">Novo processo</a>
+          {% if acesso.pode_editar %}
+            <a class="btn" href="{% url summary.create_url_name %}">Novo processo</a>
+          {% endif %}
           {% if summary.relatorio_url_name %}
             <a class="btn btn--ghost" href="{% url summary.relatorio_url_name %}">Relatório</a>
           {% endif %}

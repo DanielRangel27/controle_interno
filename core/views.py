@@ -11,6 +11,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.urls import reverse
 from django.views.generic import TemplateView, View
 
+from accounts.permissions import PodeDistribuirMixin, PodeVerProcessosMixin
 from core.models import Modulo, Procurador, SyncConflict, SyncResolution
 from fazendaria.models import ProcessoFazendaria
 from geral.models import ProcessoGeral
@@ -41,7 +42,7 @@ from .services.updates import get_update_status
 logger = logging.getLogger(__name__)
 
 
-class DashboardView(LoginRequiredMixin, TemplateView):
+class DashboardView(PodeVerProcessosMixin, TemplateView):
     template_name = "core/dashboard.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
@@ -51,7 +52,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
-class RelatorioFazendariaView(LoginRequiredMixin, TemplateView):
+class RelatorioFazendariaView(PodeVerProcessosMixin, TemplateView):
     template_name = "core/relatorio.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
@@ -60,7 +61,7 @@ class RelatorioFazendariaView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
-class RelatorioGeralView(LoginRequiredMixin, TemplateView):
+class RelatorioGeralView(PodeVerProcessosMixin, TemplateView):
     template_name = "core/relatorio.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
@@ -69,7 +70,7 @@ class RelatorioGeralView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
-class BuscaGlobalView(LoginRequiredMixin, TemplateView):
+class BuscaGlobalView(PodeVerProcessosMixin, TemplateView):
     template_name = "core/busca.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
@@ -101,7 +102,7 @@ class ToggleThemeView(View):
         return response
 
 
-class DistribuicaoView(LoginRequiredMixin, TemplateView):
+class DistribuicaoView(PodeDistribuirMixin, TemplateView):
     """Page where the user selects processes and a responsible person to generate a PDF."""
 
     template_name = "core/distribuicao.html"
@@ -129,7 +130,7 @@ class DistribuicaoView(LoginRequiredMixin, TemplateView):
         return ctx
 
 
-class DistribuicaoPDFView(LoginRequiredMixin, View):
+class DistribuicaoPDFView(PodeDistribuirMixin, View):
     """Update selected processes and generate the distribution PDF."""
 
     def post(self, request: HttpRequest) -> HttpResponse:

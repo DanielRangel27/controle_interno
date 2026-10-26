@@ -53,6 +53,10 @@ echo   - Acesso na Rede:  http://%COMPUTERNAME%:8088/
 echo   - Acesso Externo:  https://plow-marbling-dancing.ngrok-free.dev
 echo ========================================================
 echo.
+echo DICA:
+echo - Para atualizar o servico com alteracoes recentes do codigo: execute scripts\atualizar_sistema.bat
+echo - Para testar em desenvolvimento com auto-reload: execute scripts\dev.bat (porta 8080)
+echo.
 echo Pressione qualquer tecla para fechar esta janela (o servico continuara ativo)...
 pause >nul
 endlocal

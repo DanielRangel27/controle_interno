@@ -106,6 +106,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.theme",
                 "core.context_processors.sync_status",
+                "accounts.context_processors.nivel_acesso",
             ],
         },
     },
