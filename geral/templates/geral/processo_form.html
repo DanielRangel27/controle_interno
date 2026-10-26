@@ -85,4 +85,39 @@
       </div>
     </form>
   </article>
+
+  <script>
+    (function () {
+      var numero = document.getElementById("{{ form.numero_processo.id_for_label }}");
+      var ano = document.getElementById("{{ form.ano.id_for_label }}");
+      if (!numero || !ano) return;
+
+      function normalizarAno(texto) {
+        var m = (texto || "").match(/^\s*(\d+)/);
+        if (!m) return "";
+        var v = m[1];
+        if (v.length === 2) return "20" + v;
+        return v.length === 4 ? v : "";
+      }
+
+      function separar() {
+        var valor = numero.value;
+        var i = valor.indexOf("/");
+        if (i === -1) return;
+        var anoDigitado = normalizarAno(valor.slice(i + 1));
+        numero.value = valor.slice(0, i).trim();
+        if (anoDigitado) ano.value = anoDigitado;
+      }
+
+      numero.addEventListener("keydown", function (e) {
+        if (e.key === "/") {
+          e.preventDefault();
+          ano.focus();
+          if (ano.select) ano.select();
+        }
+      });
+      numero.addEventListener("input", separar);
+      numero.addEventListener("blur", separar);
+    })();
+  </script>
 {% endblock %}

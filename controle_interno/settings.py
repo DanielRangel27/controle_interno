@@ -50,6 +50,18 @@ ALLOWED_HOSTS = _env_list(
 )
 
 CSRF_TRUSTED_ORIGINS = _env_list("DJANGO_CSRF_TRUSTED_ORIGINS", default=[])
+for _origin in [
+    "https://*.ngrok-free.dev",
+    "https://*.ngrok-free.app",
+    "https://plow-marbling-dancing.ngrok-free.dev",
+    "http://plow-marbling-dancing.ngrok-free.dev",
+]:
+    if _origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_origin)
+
+# Permite que o Django reconheca HTTPS quando servido atraves de tunel ou proxy reverso (Ngrok, Cloudflare, etc.)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
 
 
 INSTALLED_APPS = [

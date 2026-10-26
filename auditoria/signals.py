@@ -133,6 +133,9 @@ def _build_audit_log_entry(
 
 
 def _on_pre_save(sender: type[models.Model], instance: models.Model, **kwargs: Any) -> None:
+    # Raw saves come from loaddata/fixtures (migrations, restores): not user edits.
+    if kwargs.get("raw"):
+        return
     if not instance.pk:
         setattr(instance, _PRE_SAVE_SNAPSHOT_ATTR, None)
         return
@@ -150,6 +153,8 @@ def _on_post_save(
     created: bool,
     **kwargs: Any,
 ) -> None:
+    if kwargs.get("raw"):
+        return
     after = _instance_snapshot(instance)
     if created:
         entry = _build_audit_log_entry(

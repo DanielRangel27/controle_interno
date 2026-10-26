@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from django import forms
 
+from core.forms_utils import separar_numero_ano
 from core.models import Assunto, Modulo, Procurador, Setor, TipoParecer
 
 from .models import ProcessoGeral, SituacaoGeral
@@ -47,6 +48,10 @@ class ProcessoGeralForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        if self.is_bound:
+            self.data = separar_numero_ano(
+                self.data, self.add_prefix("numero_processo"), self.add_prefix("ano")
+            )
         responsavel_qs = Procurador.objects.filter(
             ativo=True, modulo__in=[Modulo.GERAL, Modulo.AMBOS]
         )
