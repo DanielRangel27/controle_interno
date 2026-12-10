@@ -14,12 +14,13 @@ from django.contrib.contenttypes.models import ContentType
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
-from core.models import Modulo, Procurador, Setor
+from core.models import Assunto, Modulo, Procurador, Setor, TipoParecer
 from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
 from geral.models import ProcessoGeral, SituacaoGeral
 
 from .middleware import CurrentRequestMiddleware, get_current_actor
 from .models import AuditAction, AuditLog
+from .services import EMPTY_DISPLAY, build_instance_history
 
 
 User = get_user_model()
@@ -198,3 +199,245 @@ class AuditLogListViewTests(TestCase):
         response = self.client.get(reverse("auditoria:lista"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Setor X")
+
+
+class AuditLogM2MTests(TestCase):
+    """ManyToMany changes on tipos_parecer must be audited cleanly."""
+
+    def setUp(self) -> None:
+        self.tp_d = TipoParecer.objects.create(codigo="D", nome="Despacho")
+        self.tp_p = TipoParecer.objects.create(codigo="P", nome="Parecer")
+        self.tp_r = TipoParecer.objects.create(codigo="R", nome="Remessa")
+
+    def test_initial_m2m_after_create_does_not_emit_spurious_update(self) -> None:
+        proc = ProcessoGeral.objects.create(
+            numero_processo="501/2026",
+            ano=2026,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+        proc.tipos_parecer.set([self.tp_d])
+
+        ct = ContentType.objects.get_for_model(ProcessoGeral)
+        updates = AuditLog.objects.filter(
+            content_type=ct,
+            object_id=str(proc.pk),
+            action=AuditAction.UPDATE,
+        )
+        self.assertEqual(updates.count(), 0)
+
+        create_log = AuditLog.objects.get(
+            content_type=ct,
+            object_id=str(proc.pk),
+            action=AuditAction.CREATE,
+        )
+        self.assertEqual(create_log.after.get("tipos_parecer"), [self.tp_d.pk])
+
+    def test_m2m_only_update_records_before_and_after_in_single_entry(self) -> None:
+        proc = ProcessoGeral.objects.create(
+            numero_processo="502/2026",
+            ano=2026,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+        proc.tipos_parecer.set([self.tp_d, self.tp_p])
+        AuditLog.objects.all().delete()
+
+        # Reload fresh instance as UpdateView does, then swap one parecer.
+        fresh = ProcessoGeral.objects.get(pk=proc.pk)
+        fresh.save()  # no concrete changes
+        fresh.tipos_parecer.set([self.tp_p, self.tp_r])
+
+        ct = ContentType.objects.get_for_model(ProcessoGeral)
+        logs = list(
+            AuditLog.objects.filter(
+                content_type=ct,
+                object_id=str(proc.pk),
+                action=AuditAction.UPDATE,
+            )
+        )
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].changed_fields, ["tipos_parecer"])
+        self.assertEqual(
+            logs[0].before.get("tipos_parecer"),
+            sorted([self.tp_d.pk, self.tp_p.pk]),
+        )
+        self.assertEqual(
+            logs[0].after.get("tipos_parecer"),
+            sorted([self.tp_p.pk, self.tp_r.pk]),
+        )
+
+    def test_concrete_and_m2m_update_merge_into_one_entry(self) -> None:
+        proc = ProcessoFazendaria.objects.create(
+            numero_processo="503/26",
+            ano=2026,
+            situacao=SituacaoFazendaria.ANDAMENTO,
+        )
+        AuditLog.objects.all().delete()
+
+        fresh = ProcessoFazendaria.objects.get(pk=proc.pk)
+        fresh.situacao = SituacaoFazendaria.CONCLUIDO
+        fresh.save()
+        fresh.tipos_parecer.set([self.tp_p])
+
+        ct = ContentType.objects.get_for_model(ProcessoFazendaria)
+        logs = list(
+            AuditLog.objects.filter(
+                content_type=ct,
+                object_id=str(proc.pk),
+                action=AuditAction.UPDATE,
+            )
+        )
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].changed_fields, ["situacao", "tipos_parecer"])
+        self.assertEqual(logs[0].before.get("tipos_parecer"), [])
+        self.assertEqual(logs[0].after.get("tipos_parecer"), [self.tp_p.pk])
+
+
+class BuildInstanceHistoryTests(TestCase):
+    """Unit tests for human-readable history formatting and query count."""
+
+    def setUp(self) -> None:
+        self.proc_a = Procurador.objects.create(nome="Dr. Adolpho", modulo=Modulo.GERAL)
+        self.proc_b = Procurador.objects.create(nome="Dr. Rodrigo", modulo=Modulo.GERAL)
+        self.setor = Setor.objects.create(nome="Mobilidade", sigla="SEMOB")
+        self.assunto = Assunto.objects.create(nome="Permuta", modulo=Modulo.GERAL)
+        self.tp_p = TipoParecer.objects.create(codigo="P", nome="Parecer")
+        self.editor = User.objects.create_user(
+            username="maria",
+            first_name="Maria",
+            last_name="Silva",
+            password="x",
+        )
+
+    def test_formats_fks_choices_dates_m2m_and_ignores_create(self) -> None:
+        processo = ProcessoGeral.objects.create(
+            numero_processo="900/2026",
+            ano=2026,
+            responsavel=self.proc_a,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+        ct = ContentType.objects.get_for_model(ProcessoGeral)
+
+        AuditLog.objects.create(
+            action=AuditAction.UPDATE,
+            actor=self.editor,
+            actor_username="maria",
+            content_type=ct,
+            object_id=str(processo.pk),
+            object_repr=str(processo),
+            before={
+                "responsavel": self.proc_a.pk,
+                "situacao": SituacaoGeral.ANDAMENTO,
+                "data_saida": None,
+                "destino_saida": None,
+                "tipos_parecer": [],
+                "observacoes": "",
+            },
+            after={
+                "responsavel": self.proc_b.pk,
+                "situacao": SituacaoGeral.CONCLUIDO,
+                "data_saida": "2026-04-15",
+                "destino_saida": self.setor.pk,
+                "tipos_parecer": [self.tp_p.pk],
+                "observacoes": "Linha 1\nLinha 2",
+            },
+            changed_fields=[
+                "data_saida",
+                "destino_saida",
+                "observacoes",
+                "responsavel",
+                "situacao",
+                "tipos_parecer",
+            ],
+            ip_address="192.168.0.10",
+        )
+
+        history = build_instance_history(processo)
+        self.assertEqual(history.total_count, 1)
+        self.assertFalse(history.has_more)
+        self.assertEqual(len(history.entries), 1)
+
+        entry = history.entries[0]
+        self.assertEqual(entry.actor_display, "Maria Silva (maria)")
+        self.assertEqual(entry.ip_address, "192.168.0.10")
+
+        by_field = {c.field_name: c for c in entry.changes}
+        self.assertEqual(by_field["responsavel"].field_label, "Responsável")
+        self.assertEqual(by_field["responsavel"].before_display, "Dr. Adolpho")
+        self.assertEqual(by_field["responsavel"].after_display, "Dr. Rodrigo")
+
+        self.assertEqual(by_field["situacao"].before_display, "Em andamento")
+        self.assertEqual(by_field["situacao"].after_display, "Concluído")
+
+        self.assertEqual(by_field["data_saida"].before_display, EMPTY_DISPLAY)
+        self.assertEqual(by_field["data_saida"].after_display, "15/04/2026")
+
+        self.assertEqual(by_field["destino_saida"].after_display, "SEMOB - Mobilidade")
+        self.assertEqual(by_field["tipos_parecer"].before_display, EMPTY_DISPLAY)
+        self.assertEqual(by_field["tipos_parecer"].after_display, "P - Parecer")
+        self.assertTrue(by_field["observacoes"].is_multiline)
+
+    def test_actor_and_deleted_fk_fallbacks(self) -> None:
+        processo = ProcessoGeral.objects.create(
+            numero_processo="901/2026",
+            ano=2026,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+        ct = ContentType.objects.get_for_model(ProcessoGeral)
+
+        AuditLog.objects.create(
+            action=AuditAction.UPDATE,
+            actor=None,
+            actor_username="antigo_user",
+            content_type=ct,
+            object_id=str(processo.pk),
+            before={"responsavel": 99999},
+            after={"responsavel": None},
+            changed_fields=["responsavel"],
+        )
+        AuditLog.objects.create(
+            action=AuditAction.UPDATE,
+            actor=None,
+            actor_username="",
+            content_type=ct,
+            object_id=str(processo.pk),
+            before={"apensos": ""},
+            after={"apensos": "10/2020"},
+            changed_fields=["apensos"],
+        )
+
+        history = build_instance_history(processo)
+        self.assertEqual(history.total_count, 2)
+        actors = [e.actor_display for e in history.entries]
+        self.assertIn("antigo_user", actors)
+        self.assertIn("Sistema", actors)
+
+        fk_entry = next(e for e in history.entries if e.actor_display == "antigo_user")
+        self.assertEqual(
+            fk_entry.changes[0].before_display, "Registro #99999 (removido)"
+        )
+        self.assertEqual(fk_entry.changes[0].after_display, EMPTY_DISPLAY)
+
+    def test_batch_fk_lookup_avoids_n_plus_one(self) -> None:
+        processo = ProcessoGeral.objects.create(
+            numero_processo="902/2026",
+            ano=2026,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+        ct = ContentType.objects.get_for_model(ProcessoGeral)
+        for _ in range(5):
+            AuditLog.objects.create(
+                action=AuditAction.UPDATE,
+                actor=self.editor,
+                actor_username="maria",
+                content_type=ct,
+                object_id=str(processo.pk),
+                before={"responsavel": self.proc_a.pk},
+                after={"responsavel": self.proc_b.pk},
+                changed_fields=["responsavel"],
+            )
+
+        # Warm ContentType cache so query count measures only history fetch + 1 bulk lookup.
+        ContentType.objects.get_for_model(ProcessoGeral)
+        with self.assertNumQueries(2):
+            history = build_instance_history(processo)
+        self.assertEqual(len(history.entries), 5)

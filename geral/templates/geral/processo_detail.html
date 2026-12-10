@@ -76,7 +76,12 @@
       </div>
       <div>
         <dt>Última atualização</dt>
-        <dd>{{ processo.atualizado_em|date:"d/m/Y H:i" }}</dd>
+        <dd>
+          {{ processo.atualizado_em|date:"d/m/Y H:i" }}
+          {% if ultima_edicao %}
+            <span style="color: var(--color-fg-muted);">por {{ ultima_edicao.actor_display }}</span>
+          {% endif %}
+        </dd>
       </div>
     </dl>
 
@@ -85,4 +90,6 @@
       <p style="white-space: pre-wrap;">{{ processo.observacoes }}</p>
     {% endif %}
   </article>
+
+  {% include "auditoria/_partials/historico_processo.html" %}
 {% endblock %}

@@ -274,3 +274,90 @@ class ProcessoFormTests(TestCase):
     def test_filter_form_accepts_empty(self) -> None:
         form = FiltroProcessoForm(data={})
         self.assertTrue(form.is_valid(), msg=form.errors)
+
+
+class ProcessoDetailHistoryTests(TestCase):
+    """Process detail view should display edit history and respect IP visibility."""
+
+    def setUp(self) -> None:
+        from accounts.permissions import (
+            GRUPO_ADMINISTRATIVO,
+            GRUPO_ADVOGADO,
+            definir_nivel,
+        )
+
+        User = get_user_model()
+        self.admin = User.objects.create_user(
+            username="admin_geral",
+            first_name="Ana",
+            last_name="Admin",
+            password="x",
+            is_staff=True,
+        )
+        self.administrativo = User.objects.create_user(
+            username="editor_geral",
+            first_name="Carlos",
+            last_name="Editor",
+            password="x",
+        )
+        definir_nivel(self.administrativo, GRUPO_ADMINISTRATIVO)
+
+        self.advogado = User.objects.create_user(
+            username="adv_geral",
+            password="x",
+        )
+        definir_nivel(self.advogado, GRUPO_ADVOGADO)
+
+        self.proc_a = Procurador.objects.create(nome="Dr. Adolpho", modulo=Modulo.GERAL)
+        self.proc_b = Procurador.objects.create(nome="Dr. Rodrigo", modulo=Modulo.GERAL)
+        self.tp_p = TipoParecer.objects.create(codigo="P", nome="Parecer")
+
+        self.processo = ProcessoGeral.objects.create(
+            numero_processo="1500/2026",
+            ano=2026,
+            responsavel=self.proc_a,
+            situacao=SituacaoGeral.ANDAMENTO,
+        )
+
+    def test_detail_displays_edit_history_and_hides_ip_for_non_admin(self) -> None:
+        self.client.login(username="editor_geral", password="x")
+        response = self.client.post(
+            reverse("geral:editar", kwargs={"pk": self.processo.pk}),
+            {
+                "numero_processo": "1500/2026",
+                "ano": 2026,
+                "responsavel": self.proc_b.pk,
+                "situacao": SituacaoGeral.CONCLUIDO,
+                "tipos_parecer": [self.tp_p.pk],
+                "observacoes": "Atualizado na revisão",
+            },
+            REMOTE_ADDR="10.0.0.42",
+        )
+        self.assertRedirects(
+            response, reverse("geral:detalhe", kwargs={"pk": self.processo.pk})
+        )
+
+        # Advogado sees full edit history and author, but not IP or audit link.
+        self.client.login(username="adv_geral", password="x")
+        detail_adv = self.client.get(
+            reverse("geral:detalhe", kwargs={"pk": self.processo.pk})
+        )
+        self.assertEqual(detail_adv.status_code, 200)
+        self.assertContains(detail_adv, "Histórico de alterações")
+        self.assertContains(detail_adv, "Carlos Editor (editor_geral)")
+        self.assertContains(detail_adv, "Dr. Adolpho")
+        self.assertContains(detail_adv, "Dr. Rodrigo")
+        self.assertContains(detail_adv, "Em andamento")
+        self.assertContains(detail_adv, "Concluído")
+        self.assertContains(detail_adv, "P - Parecer")
+        self.assertNotContains(detail_adv, "10.0.0.42")
+        self.assertNotContains(detail_adv, "Ver na auditoria")
+
+        # Admin sees IP and link to full audit log.
+        self.client.login(username="admin_geral", password="x")
+        detail_admin = self.client.get(
+            reverse("geral:detalhe", kwargs={"pk": self.processo.pk})
+        )
+        self.assertEqual(detail_admin.status_code, 200)
+        self.assertContains(detail_admin, "10.0.0.42")
+        self.assertContains(detail_admin, "Ver na auditoria")

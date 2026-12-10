@@ -20,7 +20,7 @@ from uuid import UUID
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
-from django.db.models.signals import post_delete, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save
 
 from .middleware import get_current_actor, get_current_ip
 
@@ -39,7 +39,16 @@ AUDITABLE_MODELS: tuple[str, ...] = (
 )
 
 
+AUDITABLE_M2M_FIELDS: tuple[tuple[str, str], ...] = (
+    ("geral.ProcessoGeral", "tipos_parecer"),
+    ("fazendaria.ProcessoFazendaria", "tipos_parecer"),
+)
+
+
 _PRE_SAVE_SNAPSHOT_ATTR = "_audit_previous_snapshot"
+_RAW_SAVE_ATTR = "_audit_raw_save"
+_LAST_LOG_ID_ATTR = "_audit_last_log_id"
+_LAST_LOG_ACTION_ATTR = "_audit_last_log_action"
 
 
 def _serialize_value(value: Any) -> Any:
@@ -135,7 +144,11 @@ def _build_audit_log_entry(
 def _on_pre_save(sender: type[models.Model], instance: models.Model, **kwargs: Any) -> None:
     # Raw saves come from loaddata/fixtures (migrations, restores): not user edits.
     if kwargs.get("raw"):
+        setattr(instance, _RAW_SAVE_ATTR, True)
         return
+    setattr(instance, _RAW_SAVE_ATTR, False)
+    setattr(instance, _LAST_LOG_ID_ATTR, None)
+    setattr(instance, _LAST_LOG_ACTION_ATTR, None)
     if not instance.pk:
         setattr(instance, _PRE_SAVE_SNAPSHOT_ATTR, None)
         return
@@ -154,6 +167,7 @@ def _on_post_save(
     **kwargs: Any,
 ) -> None:
     if kwargs.get("raw"):
+        setattr(instance, _RAW_SAVE_ATTR, True)
         return
     after = _instance_snapshot(instance)
     if created:
@@ -165,6 +179,8 @@ def _on_post_save(
             changed_fields=sorted(after.keys()),
         )
         entry.save()
+        setattr(instance, _LAST_LOG_ID_ATTR, entry.pk)
+        setattr(instance, _LAST_LOG_ACTION_ATTR, "create")
         return
 
     previous: dict[str, Any] | None = getattr(instance, _PRE_SAVE_SNAPSHOT_ATTR, None)
@@ -183,6 +199,98 @@ def _on_post_save(
         changed_fields=changed,
     )
     entry.save()
+    setattr(instance, _LAST_LOG_ID_ATTR, entry.pk)
+    setattr(instance, _LAST_LOG_ACTION_ATTR, "update")
+
+
+def _current_m2m_ids(instance: models.Model, field_name: str) -> list[int]:
+    manager = getattr(instance, field_name)
+    return sorted(manager.values_list("pk", flat=True))
+
+
+def _make_m2m_handler(field_name: str):
+    before_attr = f"_audit_m2m_before_{field_name}"
+
+    def _on_m2m_changed(
+        sender: type[models.Model],
+        instance: models.Model,
+        action: str,
+        reverse: bool,
+        **kwargs: Any,
+    ) -> None:
+        if reverse or not instance.pk or getattr(instance, _RAW_SAVE_ATTR, False):
+            return
+        if action in {"pre_add", "pre_remove", "pre_clear"}:
+            setattr(instance, before_attr, _current_m2m_ids(instance, field_name))
+            return
+        if action not in {"post_add", "post_remove", "post_clear"}:
+            return
+
+        before_ids: list[int] | None = getattr(instance, before_attr, None)
+        setattr(instance, before_attr, None)
+        if before_ids is None:
+            return
+
+        after_ids = _current_m2m_ids(instance, field_name)
+        if before_ids == after_ids:
+            return
+
+        from .models import AuditLog
+
+        last_log_id = getattr(instance, _LAST_LOG_ID_ATTR, None)
+        last_log_action = getattr(instance, _LAST_LOG_ACTION_ATTR, None)
+
+        if last_log_id is not None:
+            entry = AuditLog.objects.filter(pk=last_log_id).first()
+            if entry is not None:
+                if last_log_action == "create" and not before_ids:
+                    after = dict(entry.after or {})
+                    after[field_name] = after_ids
+                    changed = sorted(set(entry.changed_fields or []) | {field_name})
+                    entry.after = after
+                    entry.changed_fields = changed
+                    entry.save(update_fields=["after", "changed_fields"])
+                    setattr(instance, _LAST_LOG_ID_ATTR, None)
+                    setattr(instance, _LAST_LOG_ACTION_ATTR, None)
+                    return
+
+                if last_log_action == "update":
+                    before = dict(entry.before or {})
+                    after = dict(entry.after or {})
+                    if field_name not in before:
+                        before[field_name] = before_ids
+                    after[field_name] = after_ids
+                    if before.get(field_name) == after.get(field_name):
+                        before.pop(field_name, None)
+                        after.pop(field_name, None)
+                        changed = [
+                            f for f in (entry.changed_fields or []) if f != field_name
+                        ]
+                        if not changed:
+                            entry.delete()
+                            setattr(instance, _LAST_LOG_ID_ATTR, None)
+                            setattr(instance, _LAST_LOG_ACTION_ATTR, None)
+                            return
+                    else:
+                        changed = sorted(set(entry.changed_fields or []) | {field_name})
+                    entry.before = before
+                    entry.after = after
+                    entry.changed_fields = changed
+                    entry.save(update_fields=["before", "after", "changed_fields"])
+                    return
+
+        entry = _build_audit_log_entry(
+            instance=instance,
+            action="update",
+            before={field_name: before_ids},
+            after={field_name: after_ids},
+            changed_fields=[field_name],
+        )
+        entry.save()
+        setattr(instance, _LAST_LOG_ID_ATTR, entry.pk)
+        setattr(instance, _LAST_LOG_ACTION_ATTR, "update")
+
+    return _on_m2m_changed
 
 
 def _on_post_delete(sender: type[models.Model], instance: models.Model, **kwargs: Any) -> None:
@@ -213,4 +321,20 @@ def connect_auditable_signals() -> None:
         post_save.connect(_on_post_save, sender=model, dispatch_uid=f"{dispatch_uid}-post")
         post_delete.connect(
             _on_post_delete, sender=model, dispatch_uid=f"{dispatch_uid}-del"
+        )
+
+    for label, field_name in AUDITABLE_M2M_FIELDS:
+        try:
+            model = apps.get_model(label)
+        except LookupError:
+            logger.warning("audit m2m model not found", extra={"label": label})
+            continue
+        if model is None:
+            continue
+        through = getattr(model, field_name).through
+        m2m_changed.connect(
+            _make_m2m_handler(field_name),
+            sender=through,
+            dispatch_uid=f"auditoria-{label}-{field_name}-m2m",
+            weak=False,
         )

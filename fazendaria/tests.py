@@ -306,3 +306,91 @@ class ProcessoApensoSearchTests(TestCase):
         qs = list_processos(ProcessoFilters(busca="3928/15"))
         numeros = [p.numero_processo for p in qs]
         self.assertEqual(numeros, ["2222/26"])
+
+
+class ProcessoDetailHistoryTests(TestCase):
+    """Fazendaria detail view should display edit history and respect IP visibility."""
+
+    def setUp(self) -> None:
+        from accounts.permissions import (
+            GRUPO_ADMINISTRATIVO,
+            GRUPO_ADVOGADO,
+            definir_nivel,
+        )
+
+        User = get_user_model()
+        self.admin = User.objects.create_user(
+            username="admin_faz",
+            password="x",
+            is_staff=True,
+        )
+        self.administrativo = User.objects.create_user(
+            username="editor_faz",
+            first_name="Fernanda",
+            last_name="Lima",
+            password="x",
+        )
+        definir_nivel(self.administrativo, GRUPO_ADMINISTRATIVO)
+
+        self.advogado = User.objects.create_user(
+            username="adv_faz",
+            password="x",
+        )
+        definir_nivel(self.advogado, GRUPO_ADVOGADO)
+
+        self.proc_a = Procurador.objects.create(
+            nome="Dra. Eduarda", modulo=Modulo.FAZENDARIA
+        )
+        self.proc_b = Procurador.objects.create(
+            nome="Dr. Marcos", modulo=Modulo.FAZENDARIA
+        )
+        self.tp_d = TipoParecer.objects.create(codigo="D", nome="Despacho")
+
+        self.processo = ProcessoFazendaria.objects.create(
+            numero_processo="2500/26",
+            ano=2026,
+            procurador=self.proc_a,
+            situacao=SituacaoFazendaria.ANDAMENTO,
+        )
+
+    def test_detail_displays_edit_history_and_formats_fields(self) -> None:
+        self.client.login(username="editor_faz", password="x")
+        response = self.client.post(
+            reverse("fazendaria:editar", kwargs={"pk": self.processo.pk}),
+            {
+                "numero_processo": "2500/26",
+                "ano": 2026,
+                "procurador": self.proc_b.pk,
+                "situacao": SituacaoFazendaria.REMESSA,
+                "data_remessa": "2026-05-20",
+                "tipos_parecer": [self.tp_d.pk],
+            },
+            REMOTE_ADDR="10.0.0.55",
+        )
+        self.assertRedirects(
+            response, reverse("fazendaria:detalhe", kwargs={"pk": self.processo.pk})
+        )
+
+        self.client.login(username="adv_faz", password="x")
+        detail_adv = self.client.get(
+            reverse("fazendaria:detalhe", kwargs={"pk": self.processo.pk})
+        )
+        self.assertEqual(detail_adv.status_code, 200)
+        self.assertContains(detail_adv, "Histórico de alterações")
+        self.assertContains(detail_adv, "Fernanda Lima (editor_faz)")
+        self.assertContains(detail_adv, "Dra. Eduarda")
+        self.assertContains(detail_adv, "Dr. Marcos")
+        self.assertContains(detail_adv, "Em andamento")
+        self.assertContains(detail_adv, "Remessa")
+        self.assertContains(detail_adv, "20/05/2026")
+        self.assertContains(detail_adv, "D - Despacho")
+        self.assertNotContains(detail_adv, "10.0.0.55")
+        self.assertNotContains(detail_adv, "Ver na auditoria")
+
+        self.client.login(username="admin_faz", password="x")
+        detail_admin = self.client.get(
+            reverse("fazendaria:detalhe", kwargs={"pk": self.processo.pk})
+        )
+        self.assertEqual(detail_admin.status_code, 200)
+        self.assertContains(detail_admin, "10.0.0.55")
+        self.assertContains(detail_admin, "Ver na auditoria")

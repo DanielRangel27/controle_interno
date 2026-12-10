@@ -1,0 +1,62 @@
+<section class="card history-card" aria-labelledby="historico-alteracoes-titulo">
+  <header class="history-card__header">
+    <div class="history-card__title-group">
+      <h2 id="historico-alteracoes-titulo">Histórico de alterações</h2>
+      {% if historico_total %}
+        <span class="badge badge--info">
+          {{ historico_total }} {% if historico_total == 1 %}edição{% else %}edições{% endif %}
+        </span>
+      {% endif %}
+    </div>
+    {% if user.is_staff %}
+      <a
+        class="btn btn--ghost btn--sm"
+        href="{% url 'auditoria:lista' %}?q={{ processo.numero_processo|urlencode }}"
+      >
+        Ver na auditoria
+      </a>
+    {% endif %}
+  </header>
+
+  {% if historico_alteracoes %}
+    <ol class="history-list">
+      {% for item in historico_alteracoes %}
+        <li class="history-item">
+          <div class="history-item__meta">
+            <span class="badge badge--info">{{ item.action_label }}</span>
+            <strong class="history-item__actor">{{ item.actor_display }}</strong>
+            <span class="history-item__date">{{ item.timestamp|date:"d/m/Y H:i" }}</span>
+            {% if user.is_staff and item.ip_address %}
+              <span class="history-item__ip">IP {{ item.ip_address }}</span>
+            {% endif %}
+          </div>
+
+          {% if item.changes %}
+            <dl class="history-diff">
+              {% for change in item.changes %}
+                <div class="history-diff__row{% if change.is_multiline %} history-diff__row--multiline{% endif %}">
+                  <dt class="history-diff__field">{{ change.field_label }}</dt>
+                  <dd class="history-diff__values">
+                    <span class="history-diff__old">{{ change.before_display }}</span>
+                    <span class="history-diff__arrow" aria-hidden="true">&rarr;</span>
+                    <span class="history-diff__new">{{ change.after_display }}</span>
+                  </dd>
+                </div>
+              {% endfor %}
+            </dl>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ol>
+
+    {% if historico_tem_mais %}
+      <p class="history-card__more">
+        Exibindo as {{ historico_alteracoes|length }} edições mais recentes de {{ historico_total }} registradas.
+      </p>
+    {% endif %}
+  {% else %}
+    <p class="history-card__empty">
+      Nenhuma alteração registrada para este processo até o momento.
+    </p>
+  {% endif %}
+</section>

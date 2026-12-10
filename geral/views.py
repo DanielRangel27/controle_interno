@@ -13,6 +13,7 @@ from django.urls import reverse_lazy
 from django.views.generic import CreateView, DetailView, ListView, UpdateView, View
 
 from accounts.permissions import PodeEditarProcessosMixin, PodeVerProcessosMixin
+from auditoria.services import build_instance_history
 from core.exporters import export_csv, export_xlsx
 
 from .forms import FiltroProcessoForm, ProcessoGeralForm
@@ -77,6 +78,15 @@ class ProcessoDetailView(PodeVerProcessosMixin, DetailView):
             )
             .prefetch_related("tipos_parecer")
         )
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        ctx = super().get_context_data(**kwargs)
+        historico = build_instance_history(self.object)
+        ctx["historico_alteracoes"] = historico.entries
+        ctx["historico_total"] = historico.total_count
+        ctx["historico_tem_mais"] = historico.has_more
+        ctx["ultima_edicao"] = historico.last_edit
+        return ctx
 
 
 class ProcessoCreateView(PodeEditarProcessosMixin, CreateView):
