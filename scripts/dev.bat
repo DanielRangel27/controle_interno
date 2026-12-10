@@ -1,6 +1,14 @@
 @echo off
 setlocal
-cd /d "C:\Users\pgm-a\controle_interno"
+for %%I in ("%~dp0..") do set "PROJECT_DIR=%%~fI"
+set "PYTHON=python"
+if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PYTHON=%PROJECT_DIR%\.venv\Scripts\python.exe"
+
+cd /d "%PROJECT_DIR%" || (
+    echo [ERRO] Diretorio do projeto nao encontrado: %PROJECT_DIR%
+    pause
+    exit /b 1
+)
 
 echo ========================================================
 echo   Controle Interno PGM - Servidor de Desenvolvimento
@@ -12,7 +20,7 @@ echo ========================================================
 echo Pressione Ctrl+C para encerrar.
 echo.
 
-python manage.py runserver 8080
+"%PYTHON%" manage.py runserver 8080
 
 if errorlevel 1 (
     echo.

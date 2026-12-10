@@ -17,7 +17,7 @@ if (-not (Check-IsAdmin)) {
 }
 
 try {
-    $workspaceDir = "C:\Users\pgm-a\controle_interno"
+    $workspaceDir = Split-Path -Parent $PSScriptRoot
     $installDir = "C:\Program Files\ControleInterno"
     $appDir = Join-Path $installDir "app"
     $venvPython = Join-Path $installDir ".venv\Scripts\python.exe"

@@ -14,8 +14,9 @@ REM      "Iniciar a tarefa apenas se o computador estiver conectado a rede".
 
 setlocal
 
-set "PROJECT_DIR=C:\Users\pgm-a\controle_interno"
+for %%I in ("%~dp0..") do set "PROJECT_DIR=%%~fI"
 set "PYTHON=python"
+if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PYTHON=%PROJECT_DIR%\.venv\Scripts\python.exe"
 
 cd /d "%PROJECT_DIR%" || (
     echo [ERRO] Diretorio do projeto nao encontrado: %PROJECT_DIR%

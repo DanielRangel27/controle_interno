@@ -23,8 +23,9 @@ REM Se algo der errado, basta copiar esse arquivo de volta para "db.sqlite3".
 
 setlocal enabledelayedexpansion
 
-set "PROJECT_DIR=C:\Users\pgm-a\controle_interno"
+for %%I in ("%~dp0..") do set "PROJECT_DIR=%%~fI"
 set "PYTHON=python"
+if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PYTHON=%PROJECT_DIR%\.venv\Scripts\python.exe"
 set "BACKUP_REPO=%PROJECT_DIR%\_backup_repo"
 set "BACKUP_SUBDIR=procuradoria"
 set "TARGET_DB=%PROJECT_DIR%\db.sqlite3"

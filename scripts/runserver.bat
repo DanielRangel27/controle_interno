@@ -4,7 +4,9 @@ REM Edite IP/PORTA conforme necessario.
 
 setlocal
 
-set "PROJECT_DIR=C:\Users\pgm-a\controle_interno"
+for %%I in ("%~dp0..") do set "PROJECT_DIR=%%~fI"
+set "PYTHON=python"
+if exist "%PROJECT_DIR%\.venv\Scripts\python.exe" set "PYTHON=%PROJECT_DIR%\.venv\Scripts\python.exe"
 set "BIND=0.0.0.0:8088"
 
 cd /d "%PROJECT_DIR%" || (
@@ -25,7 +27,7 @@ echo Servindo o sistema em http://%COMPUTERNAME%:8088/  (Ctrl+C para parar)
 echo Iniciando tunel ngrok para acesso externo...
 start "Ngrok Tunnel - Controle Interno" "%PROJECT_DIR%\scripts\tunnel.bat"
 
-python -m waitress --trusted-proxy=* --no-clear-untrusted-proxy-headers --listen=%BIND% controle_interno.wsgi:application
+"%PYTHON%" -m waitress --trusted-proxy=* --no-clear-untrusted-proxy-headers --listen=%BIND% controle_interno.wsgi:application
 
 if errorlevel 1 (
     echo.
