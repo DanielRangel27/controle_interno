@@ -23,7 +23,7 @@
     {% if acesso.pode_distribuir %}
       <a href="{% url 'core:distribuicao' %}"
          class="{% if request.resolver_match.url_name == 'distribuicao' %}is-active{% endif %}">
-        Distribuição
+        Distribuição e Entregues
       </a>
     {% endif %}
     {% if user.is_staff %}

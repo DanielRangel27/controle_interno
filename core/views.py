@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from typing import Any
 
@@ -19,6 +20,7 @@ from geral.models import ProcessoGeral
 from .context_processors import THEME_COOKIE, VALID_THEMES
 from .pdf_distribuicao import gerar_pdf_distribuicao
 from .services import (
+    deliver_processes,
     distribuir_processos,
     fazendaria_report,
     geral_report,
@@ -102,32 +104,102 @@ class ToggleThemeView(View):
         return response
 
 
+TAB_DISTRIBUICAO = "distribuicao"
+TAB_ENTREGUES = "entregues"
+_TAB_SITUACAO = {TAB_DISTRIBUICAO: "distribuicao", TAB_ENTREGUES: "concluido"}
+
+
+def _entregues_url() -> str:
+    return f"{reverse('core:distribuicao')}?aba={TAB_ENTREGUES}"
+
+
 class DistribuicaoView(PodeDistribuirMixin, TemplateView):
-    """Page where the user selects processes and a responsible person to generate a PDF."""
+    """Distribution / delivery page.
+
+    ``?aba=distribuicao`` (default) lists processes awaiting distribution;
+    ``?aba=entregues`` lists concluded processes ready to be delivered.
+    """
 
     template_name = "core/distribuicao.html"
 
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         ctx = super().get_context_data(**kwargs)
 
-        # Processos fazendários
+        aba = self.request.GET.get("aba", TAB_DISTRIBUICAO)
+        if aba not in _TAB_SITUACAO:
+            aba = TAB_DISTRIBUICAO
+        situacao = _TAB_SITUACAO[aba]
+
+        ctx["aba_ativa"] = aba
         ctx["processos_fazendaria"] = (
             ProcessoFazendaria.objects.select_related("procurador")
-            .filter(situacao="distribuicao")
+            .filter(situacao=situacao)
             .order_by("-ano", "numero_processo")
         )
-
-        # Processos gerais
         ctx["processos_geral"] = (
             ProcessoGeral.objects.select_related("responsavel")
-            .filter(situacao="distribuicao")
+            .filter(situacao=situacao)
             .order_by("-ano", "numero_processo")
         )
 
-        # Procuradores ativos (ambos os módulos)
-        ctx["procuradores"] = Procurador.objects.filter(ativo=True).order_by("nome")
+        ctx["total_distribuicao"] = (
+            ProcessoFazendaria.objects.filter(situacao="distribuicao").count()
+            + ProcessoGeral.objects.filter(situacao="distribuicao").count()
+        )
+        ctx["total_entregues"] = (
+            ProcessoFazendaria.objects.filter(situacao="concluido").count()
+            + ProcessoGeral.objects.filter(situacao="concluido").count()
+        )
+        ctx["hoje"] = dt.date.today()
+
+        if aba == TAB_DISTRIBUICAO:
+            ctx["procuradores"] = Procurador.objects.filter(ativo=True).order_by("nome")
 
         return ctx
+
+
+class DeliverProcessesView(PodeDistribuirMixin, View):
+    """Mark the selected concluded processes as delivered (no PDF)."""
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        faz_ids = request.POST.getlist("faz")
+        ger_ids = request.POST.getlist("ger")
+
+        if not faz_ids and not ger_ids:
+            messages.error(request, "Selecione pelo menos um processo.")
+            return HttpResponseRedirect(_entregues_url())
+
+        try:
+            faz_pks = [int(pk) for pk in faz_ids]
+            ger_pks = [int(pk) for pk in ger_ids]
+        except (TypeError, ValueError):
+            messages.error(request, "Seleção de processos inválida.")
+            return HttpResponseRedirect(_entregues_url())
+
+        result = deliver_processes(fazendaria_ids=faz_pks, geral_ids=ger_pks)
+
+        if result.total_updated:
+            messages.success(
+                request,
+                f"{result.total_updated} processo(s) marcado(s) como Entregue em "
+                f"{result.delivery_date:%d/%m/%Y} (Fazendária: {result.fazendaria_updated}; "
+                f"Geral: {result.geral_updated}).",
+            )
+        else:
+            messages.warning(
+                request,
+                "Nenhum processo atualizado: os selecionados não estão como Concluído.",
+            )
+
+        logger.info(
+            "delivery submitted",
+            extra={
+                "user_id": request.user.pk,
+                "fazendaria_updated": result.fazendaria_updated,
+                "geral_updated": result.geral_updated,
+            },
+        )
+        return HttpResponseRedirect(_entregues_url())
 
 
 class DistribuicaoPDFView(PodeDistribuirMixin, View):

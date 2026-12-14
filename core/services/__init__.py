@@ -11,7 +11,7 @@ import calendar
 import datetime as dt
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -535,6 +535,89 @@ def distribuir_processos(
         geral_atualizados=geral_atualizados,
         processos_pdf=processos_pdf,
         responsavel_nome=procurador.nome,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Entregues: marcação em lote de processos concluídos como entregues
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    """Outcome of a ``deliver_processes`` call."""
+
+    fazendaria_updated: int
+    geral_updated: int
+    delivery_date: dt.date
+
+    @property
+    def total_updated(self) -> int:
+        return self.fazendaria_updated + self.geral_updated
+
+
+def deliver_processes(
+    *,
+    fazendaria_ids: Sequence[int | str],
+    geral_ids: Sequence[int | str],
+    delivery_date: dt.date | None = None,
+) -> DeliveryResult:
+    """Mark selected *concluded* processes as delivered.
+
+    Sets, atomically, on every selected process whose ``situacao`` is
+    "concluido":
+    - ``situacao`` -> "entregue"
+    - Fazendária: ``data_remessa`` -> delivery date (defaults to today)
+    - Geral: ``data_saida`` -> delivery date (defaults to today)
+
+    Processes in any other situation are ignored. Each row is saved
+    individually so ``atualizado_em`` is refreshed (needed by the sync) and
+    the audit trail records the change.
+    """
+
+    from django.db import transaction
+
+    from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+    from geral.models import ProcessoGeral, SituacaoGeral
+
+    if delivery_date is None:
+        delivery_date = dt.date.today()
+
+    fazendaria_updated = 0
+    geral_updated = 0
+
+    with transaction.atomic():
+        if fazendaria_ids:
+            for faz in ProcessoFazendaria.objects.filter(
+                pk__in=list(fazendaria_ids), situacao=SituacaoFazendaria.CONCLUIDO
+            ):
+                faz.situacao = SituacaoFazendaria.ENTREGUE
+                faz.data_remessa = delivery_date
+                faz.save(update_fields=["situacao", "data_remessa", "atualizado_em"])
+                fazendaria_updated += 1
+
+        if geral_ids:
+            for ger in ProcessoGeral.objects.filter(
+                pk__in=list(geral_ids), situacao=SituacaoGeral.CONCLUIDO
+            ):
+                ger.situacao = SituacaoGeral.ENTREGUE
+                ger.data_saida = delivery_date
+                ger.save(update_fields=["situacao", "data_saida", "atualizado_em"])
+                geral_updated += 1
+
+    logger.info(
+        "processes marked as delivered",
+        extra={
+            "fazendaria_updated": fazendaria_updated,
+            "geral_updated": geral_updated,
+            "delivery_date": delivery_date.isoformat(),
+        },
+    )
+
+    return DeliveryResult(
+        fazendaria_updated=fazendaria_updated,
+        geral_updated=geral_updated,
+        delivery_date=delivery_date,
     )
 
 

@@ -1,6 +1,6 @@
 {% extends "core/base.html" %}
 
-{% block title %}Distribuição de Processos{% endblock %}
+{% block title %}Distribuição e Entregues{% endblock %}
 
 {% block extra_head %}
 <style>
@@ -175,19 +175,111 @@
     color: var(--color-primary-fg);
     border-color: var(--color-primary);
   }
+
+  /* ── Mode switcher (Distribuição | Entregues) ─────────────── */
+  .mode-switcher {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--color-surface-alt);
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+  }
+
+  .mode-switcher a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--color-fg-muted);
+    text-decoration: none;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .mode-switcher a:hover {
+    color: var(--color-fg);
+    background: var(--color-surface);
+    text-decoration: none;
+  }
+
+  .mode-switcher a.is-active {
+    background: var(--color-primary);
+    color: var(--color-primary-fg);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .mode-switcher__count {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--color-surface);
+    color: var(--color-fg);
+  }
+
+  .mode-switcher a.is-active .mode-switcher__count {
+    background: var(--color-primary-fg);
+    color: var(--color-primary);
+  }
+
+  .dist-bar__info {
+    flex: 1;
+    min-width: 220px;
+    margin: 0;
+    color: var(--color-fg-muted);
+    font-size: 13px;
+    align-self: center;
+  }
+
+  .dist-bar__info strong {
+    color: var(--color-fg);
+  }
 </style>
 {% endblock %}
 
 {% block content %}
   <section class="page-header">
     <div>
-      <h1>Distribuição de Processos</h1>
+      <h1>Distribuição e Entregues</h1>
       <p style="margin: 4px 0 0; color: var(--color-fg-muted);">
-        Selecione os processos e o responsável para gerar o PDF de distribuição.
+        {% if aba_ativa == 'entregues' %}
+          Selecione os processos concluídos para marcar como entregues.
+        {% else %}
+          Selecione os processos e o responsável para gerar o PDF de distribuição.
+        {% endif %}
       </p>
     </div>
+    <nav class="mode-switcher" aria-label="Alternar entre Distribuição e Entregues">
+      <a href="{% url 'core:distribuicao' %}?aba=distribuicao"
+         class="{% if aba_ativa == 'distribuicao' %}is-active{% endif %}"
+         {% if aba_ativa == 'distribuicao' %}aria-current="page"{% endif %}>
+        Distribuição <span class="mode-switcher__count">{{ total_distribuicao }}</span>
+      </a>
+      <a href="{% url 'core:distribuicao' %}?aba=entregues"
+         class="{% if aba_ativa == 'entregues' %}is-active{% endif %}"
+         {% if aba_ativa == 'entregues' %}aria-current="page"{% endif %}>
+        Entregues <span class="mode-switcher__count">{{ total_entregues }}</span>
+      </a>
+    </nav>
   </section>
 
+  {% if aba_ativa == 'entregues' %}
+  <form method="post" action="{% url 'core:distribuicao_entregar' %}" id="dist-form">
+    {% csrf_token %}
+
+    <div class="dist-bar">
+      <p class="dist-bar__info">
+        Os processos selecionados terão a situação alterada para <strong>Entregue</strong>
+        e a data de saída definida como <strong>{{ hoje|date:"d/m/Y" }}</strong>.
+      </p>
+      <button type="submit" class="btn btn--primary" id="btn-gerar">
+        ✓ Marcar como Entregue
+      </button>
+    </div>
+  {% else %}
   <form method="post" action="{% url 'core:distribuicao_pdf' %}" target="_blank" id="dist-form">
     {% csrf_token %}
 
@@ -206,6 +298,7 @@
         📄 Gerar PDF de Distribuição
       </button>
     </div>
+  {% endif %}
 
     <!-- Two-panel layout: Fazendária | Geral -->
     <div class="dist-layout">
@@ -237,7 +330,7 @@
                 {% endif %}
                 <span class="proc-sit">
                   <span class="badge
-                    {% if p.situacao == 'concluido' %}badge--yellow
+                    {% if p.situacao == 'concluido' %}badge--warning
                     {% elif p.situacao == 'andamento' %}badge--info
                     {% elif p.situacao == 'remessa' %}badge--warning
                     {% elif p.situacao == 'distribuicao' %}badge--purple
@@ -281,7 +374,7 @@
                 {% endif %}
                 <span class="proc-sit">
                   <span class="badge
-                    {% if p.situacao == 'concluido' %}badge--yellow
+                    {% if p.situacao == 'concluido' %}badge--warning
                     {% elif p.situacao == 'andamento' %}badge--info
                     {% elif p.situacao == 'distribuicao' %}badge--purple
                     {% elif p.situacao == 'arquivado' %}badge--gray

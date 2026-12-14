@@ -10,6 +10,7 @@ from django.urls import path
 from .views import (
     BuscaGlobalView,
     DashboardView,
+    DeliverProcessesView,
     DistribuicaoPDFView,
     DistribuicaoView,
     RelatorioFazendariaView,
@@ -37,6 +38,11 @@ urlpatterns = [
     path("tema/", ToggleThemeView.as_view(), name="toggle_theme"),
     path("distribuicao/", DistribuicaoView.as_view(), name="distribuicao"),
     path("distribuicao/pdf/", DistribuicaoPDFView.as_view(), name="distribuicao_pdf"),
+    path(
+        "distribuicao/entregar/",
+        DeliverProcessesView.as_view(),
+        name="distribuicao_entregar",
+    ),
     path("sincronizacao/", SincronizacaoView.as_view(), name="sincronizacao"),
     path("sincronizacao/executar/", SincronizarView.as_view(), name="sincronizar"),
     path(

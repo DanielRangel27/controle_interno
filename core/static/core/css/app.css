@@ -484,6 +484,11 @@ table.data-table tbody tr:hover {
   color: var(--color-success);
 }
 
+.messages li.warning {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
 .page-header {
   display: flex;
   align-items: center;

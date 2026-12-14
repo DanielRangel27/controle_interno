@@ -1442,3 +1442,209 @@ class DistribuicaoViewTests(TestCase):
         self.assertContains(resp, "Apensos: APENSO X")
         self.assertNotContains(resp, "Apensos: </span>", html=False)
         self.assertContains(resp, 'data-text="710/26 2026 Distribuição ANEXO A"', html=False)
+
+
+
+class DeliverProcessesServiceTests(TestCase):
+    """Tests for the ``deliver_processes`` service helper."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        cls.faz_concluido = ProcessoFazendaria.objects.create(
+            numero_processo="1500/26", ano=2026, situacao=SituacaoFazendaria.CONCLUIDO
+        )
+        cls.faz_andamento = ProcessoFazendaria.objects.create(
+            numero_processo="1501/26", ano=2026, situacao=SituacaoFazendaria.ANDAMENTO
+        )
+        cls.ger_concluido = ProcessoGeral.objects.create(
+            numero_processo="1600/26", ano=2026, situacao=SituacaoGeral.CONCLUIDO
+        )
+        cls.ger_distribuicao = ProcessoGeral.objects.create(
+            numero_processo="1601/26", ano=2026, situacao=SituacaoGeral.DISTRIBUICAO
+        )
+
+    def test_marks_concluded_as_delivered_with_today(self) -> None:
+        from core.services import deliver_processes
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        result = deliver_processes(
+            fazendaria_ids=[self.faz_concluido.pk],
+            geral_ids=[self.ger_concluido.pk],
+        )
+        today = dt.date.today()
+
+        self.assertEqual(result.fazendaria_updated, 1)
+        self.assertEqual(result.geral_updated, 1)
+        self.assertEqual(result.total_updated, 2)
+
+        faz = ProcessoFazendaria.objects.get(pk=self.faz_concluido.pk)
+        self.assertEqual(faz.situacao, SituacaoFazendaria.ENTREGUE)
+        self.assertEqual(faz.data_remessa, today)
+        self.assertGreater(faz.atualizado_em, self.faz_concluido.atualizado_em)
+
+        ger = ProcessoGeral.objects.get(pk=self.ger_concluido.pk)
+        self.assertEqual(ger.situacao, SituacaoGeral.ENTREGUE)
+        self.assertEqual(ger.data_saida, today)
+
+    def test_ignores_processes_not_concluded(self) -> None:
+        from core.services import deliver_processes
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        result = deliver_processes(
+            fazendaria_ids=[self.faz_andamento.pk],
+            geral_ids=[self.ger_distribuicao.pk],
+        )
+
+        self.assertEqual(result.total_updated, 0)
+        faz = ProcessoFazendaria.objects.get(pk=self.faz_andamento.pk)
+        self.assertEqual(faz.situacao, SituacaoFazendaria.ANDAMENTO)
+        self.assertIsNone(faz.data_remessa)
+        ger = ProcessoGeral.objects.get(pk=self.ger_distribuicao.pk)
+        self.assertEqual(ger.situacao, SituacaoGeral.DISTRIBUICAO)
+        self.assertIsNone(ger.data_saida)
+
+    def test_accepts_explicit_date(self) -> None:
+        from core.services import deliver_processes
+        from geral.models import ProcessoGeral
+
+        custom = dt.date(2026, 5, 10)
+        deliver_processes(
+            fazendaria_ids=[], geral_ids=[self.ger_concluido.pk], delivery_date=custom
+        )
+        self.assertEqual(ProcessoGeral.objects.get(pk=self.ger_concluido.pk).data_saida, custom)
+
+    def test_records_audit_log(self) -> None:
+        from auditoria.models import AuditLog
+        from core.services import deliver_processes
+
+        deliver_processes(fazendaria_ids=[self.faz_concluido.pk], geral_ids=[])
+
+        entry = AuditLog.objects.filter(
+            action="update", object_id=str(self.faz_concluido.pk)
+        ).latest("pk")
+        self.assertIn("situacao", entry.changed_fields)
+        self.assertIn("data_remessa", entry.changed_fields)
+
+
+class DeliverProcessesViewTests(TestCase):
+    """Integration tests for the Entregues tab and ``DeliverProcessesView``."""
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        from django.contrib.auth import get_user_model
+
+        from accounts.permissions import (
+            GRUPO_ADMINISTRATIVO,
+            GRUPO_ADVOGADO,
+            definir_nivel,
+        )
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        user_model = get_user_model()
+        cls.user = user_model.objects.create_user(username="entrega", password="x")
+        definir_nivel(cls.user, GRUPO_ADMINISTRATIVO)
+        cls.advogado = user_model.objects.create_user(username="adv_entrega", password="x")
+        definir_nivel(cls.advogado, GRUPO_ADVOGADO)
+
+        cls.faz_concluido = ProcessoFazendaria.objects.create(
+            numero_processo="1700/26", ano=2026, situacao=SituacaoFazendaria.CONCLUIDO
+        )
+        cls.faz_distribuicao = ProcessoFazendaria.objects.create(
+            numero_processo="1701/26", ano=2026, situacao=SituacaoFazendaria.DISTRIBUICAO
+        )
+        cls.ger_concluido = ProcessoGeral.objects.create(
+            numero_processo="1800/26", ano=2026, situacao=SituacaoGeral.CONCLUIDO
+        )
+        cls.ger_entregue = ProcessoGeral.objects.create(
+            numero_processo="1801/26", ano=2026, situacao=SituacaoGeral.ENTREGUE
+        )
+
+    def setUp(self) -> None:
+        self.client.login(username="entrega", password="x")
+
+    def test_default_tab_lists_only_distribution(self) -> None:
+        from django.urls import reverse
+
+        resp = self.client.get(reverse("core:distribuicao"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["aba_ativa"], "distribuicao")
+        self.assertContains(resp, "1701/26")
+        self.assertNotContains(resp, "1700/26")
+        self.assertContains(resp, "?aba=entregues")
+        self.assertContains(resp, reverse("core:distribuicao_pdf"))
+
+    def test_entregues_tab_lists_only_concluded(self) -> None:
+        from django.urls import reverse
+
+        resp = self.client.get(reverse("core:distribuicao"), {"aba": "entregues"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["aba_ativa"], "entregues")
+        self.assertContains(resp, "1700/26")
+        self.assertContains(resp, "1800/26")
+        self.assertNotContains(resp, "1701/26")
+        self.assertNotContains(resp, "1801/26")
+        self.assertContains(resp, reverse("core:distribuicao_entregar"))
+        self.assertEqual(resp.context["total_entregues"], 2)
+        self.assertEqual(resp.context["total_distribuicao"], 1)
+
+    def test_invalid_tab_falls_back_to_distribution(self) -> None:
+        from django.urls import reverse
+
+        resp = self.client.get(reverse("core:distribuicao"), {"aba": "xyz"})
+        self.assertEqual(resp.context["aba_ativa"], "distribuicao")
+
+    def test_post_marks_as_delivered_and_redirects(self) -> None:
+        from django.urls import reverse
+
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+        from geral.models import ProcessoGeral, SituacaoGeral
+
+        resp = self.client.post(
+            reverse("core:distribuicao_entregar"),
+            data={"faz": [str(self.faz_concluido.pk)], "ger": [str(self.ger_concluido.pk)]},
+        )
+
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.url, f"{reverse('core:distribuicao')}?aba=entregues")
+        today = dt.date.today()
+        faz = ProcessoFazendaria.objects.get(pk=self.faz_concluido.pk)
+        self.assertEqual(faz.situacao, SituacaoFazendaria.ENTREGUE)
+        self.assertEqual(faz.data_remessa, today)
+        ger = ProcessoGeral.objects.get(pk=self.ger_concluido.pk)
+        self.assertEqual(ger.situacao, SituacaoGeral.ENTREGUE)
+        self.assertEqual(ger.data_saida, today)
+
+    def test_post_without_selection_does_not_update(self) -> None:
+        from django.urls import reverse
+
+        from fazendaria.models import ProcessoFazendaria, SituacaoFazendaria
+
+        resp = self.client.post(reverse("core:distribuicao_entregar"), data={})
+        self.assertEqual(resp.status_code, 302)
+        faz = ProcessoFazendaria.objects.get(pk=self.faz_concluido.pk)
+        self.assertEqual(faz.situacao, SituacaoFazendaria.CONCLUIDO)
+
+    def test_advogado_is_forbidden(self) -> None:
+        from django.urls import reverse
+
+        self.client.logout()
+        self.client.login(username="adv_entrega", password="x")
+        resp = self.client.post(
+            reverse("core:distribuicao_entregar"),
+            data={"faz": [str(self.faz_concluido.pk)]},
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_anonymous_is_redirected_to_login(self) -> None:
+        from django.urls import reverse
+
+        self.client.logout()
+        resp = self.client.post(reverse("core:distribuicao_entregar"), data={})
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("login", resp.url)
