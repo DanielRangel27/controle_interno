@@ -190,27 +190,18 @@ def _connect(db_url: str):
     return psycopg.connect(db_url, connect_timeout=10)
 
 
-def ensure_backup_table(conn) -> None:
+def verify_backup_table_exists(conn) -> None:
+    """Fail clearly if the manual RLS migration was not applied yet."""
+
     with conn.cursor() as cur:
-        cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS {_BACKUP_TABLE} (
-                id bigserial PRIMARY KEY,
-                node_id text NOT NULL,
-                data jsonb NOT NULL,
-                hash text NOT NULL,
-                record_count integer NOT NULL DEFAULT 0,
-                created_at timestamptz NOT NULL DEFAULT now()
-            )
-            """
+        cur.execute(f"SELECT to_regclass('public.{_BACKUP_TABLE}')")
+        row = cur.fetchone()
+    if not row or row[0] is None:
+        raise CommandError(
+            f"Tabela {_BACKUP_TABLE} não existe no Supabase. Revise e aplique "
+            "manualmente packaging/supabase_backup_rls.sql no SQL Editor antes "
+            "de enviar backups."
         )
-        cur.execute(
-            f"""
-            CREATE INDEX IF NOT EXISTS {_BACKUP_TABLE}_created_at_idx
-            ON {_BACKUP_TABLE} (created_at DESC)
-            """
-        )
-    conn.commit()
 
 
 def insert_backup(
@@ -401,7 +392,7 @@ def execute_supabase_backup(
         raise CommandError(f"Não foi possível conectar ao Supabase: {exc}") from exc
 
     try:
-        ensure_backup_table(conn)
+        verify_backup_table_exists(conn)
         remote_id = insert_backup(
             conn,
             node_id=config.node_id,

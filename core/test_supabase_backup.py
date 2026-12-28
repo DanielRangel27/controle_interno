@@ -117,8 +117,8 @@ class HashSkipAndDryRunTests(TestCase):
         with patch(
             "core.services.supabase_backup._connect", return_value=fake_conn
         ), patch(
-            "core.services.supabase_backup.ensure_backup_table"
-        ) as ensure_table, patch(
+            "core.services.supabase_backup.verify_backup_table_exists"
+        ) as verify_table, patch(
             "core.services.supabase_backup.insert_backup", return_value=42
         ) as insert_backup, patch(
             "core.services.supabase_backup.prune_old_backups", return_value=2
@@ -128,13 +128,25 @@ class HashSkipAndDryRunTests(TestCase):
         self.assertTrue(result.uploaded)
         self.assertEqual(result.remote_id, 42)
         self.assertEqual(result.pruned, 2)
-        ensure_table.assert_called_once_with(fake_conn)
+        verify_table.assert_called_once_with(fake_conn)
         insert_backup.assert_called_once()
         prune.assert_called_once_with(fake_conn, retention=30)
         fake_conn.close.assert_called_once()
         state = json.loads(config.state_file.read_text(encoding="utf-8"))
         self.assertEqual(state["last_hash"], result.fingerprint)
         self.assertEqual(state["last_remote_id"], 42)
+
+    def test_missing_backup_table_raises_clear_error_without_insert(self) -> None:
+        from core.services.supabase_backup import verify_backup_table_exists
+
+        fake_conn = MagicMock()
+        cursor = fake_conn.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (None,)
+
+        with self.assertRaises(CommandError) as ctx:
+            verify_backup_table_exists(fake_conn)
+
+        self.assertIn("supabase_backup_rls.sql", str(ctx.exception))
 
 
 class RestoreCopyTests(TestCase):
