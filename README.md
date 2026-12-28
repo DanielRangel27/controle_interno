@@ -608,11 +608,13 @@ A suíte cobre:
 - todos os parsers de importação das planilhas (variações reais de 2026);
 - services e forms de cada módulo (filtros, validações, permissões por módulo);
 - comando `backup_git` (clone, dump, commit, push, idempotência);
+- backup offline Supabase (`backup_supabase`: hash sem mudança, dry-run,
+  payload sem `auth.User`; restauração em cópia);
 - exportação CSV/XLSX (cabeçalhos, anexos, formato XLSX abrindo no openpyxl);
 - relatórios por módulo (KPIs, distribuição mensal, top procuradores/assuntos);
 - busca global cross-módulo.
 
-Total: **80 testes**.
+Total: **225 testes** (1 skipped).
 
 ---
 
