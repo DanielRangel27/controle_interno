@@ -36,9 +36,9 @@
     PostgreSQL local/Supabase usando os parametros DbHost/DbPort/DbName/etc.
 
 .PARAMETER SupabaseUrl
-    Connection string do Supabase para o sync do hub. Quando vazio, usa o valor
-    de SUPABASE_DB_URL do deploy_defaults.env, se houver. O sync com o hub liga
-    mesmo com banco local SQLite.
+    Connection string do Supabase para backup offline. Quando vazio, usa o valor
+    de SUPABASE_DB_URL do deploy_defaults.env, se houver. O backup so sobe com
+    SUPABASE_BACKUP_ENABLED=true; o sync legado fica desligado.
 
 .PARAMETER DefaultsFile
     Caminho do arquivo de padroes embutido (padrao: InstallDir\deploy_defaults.env).
@@ -141,8 +141,9 @@ $gitToken = Get-Default $defaults "BACKUP_GIT_TOKEN" ""
 $gitTimeout = Get-Default $defaults "BACKUP_GIT_TIMEOUT_SECONDS" "60"
 $supabaseUrl = if ($SupabaseUrl) { $SupabaseUrl } else { Get-Default $defaults "SUPABASE_DB_URL" "" }
 
-# Legacy hub sync stays OFF by default (Supabase is backup-only now).
-$supabaseEnabled = Get-Default $defaults "SUPABASE_SYNC_ENABLED" "false"
+# Legacy hub sync stays OFF on new installs (Supabase is backup-only now).
+$legacySupabaseSync = Get-Default $defaults "SUPABASE_SYNC_ENABLED" "false"
+$supabaseEnabled = "false"
 $supabaseInterval = Get-Default $defaults "SUPABASE_SYNC_INTERVAL_SECONDS" "60"
 $supabaseFallback = Get-Default $defaults "SUPABASE_SYNC_FALLBACK_GIT" "true"
 $supabaseBackupEnabled = Get-Default $defaults "SUPABASE_BACKUP_ENABLED" "false"
@@ -293,11 +294,11 @@ if ($gitRemote) {
 
 # Do not create ControleInterno-SyncSupabase on new installs. Supabase is
 # backup-only; schedule backup_supabase manually after operator approval.
-if ($supabaseEnabled -eq "true" -and $supabaseUrl) {
+if ($legacySupabaseSync -eq "true" -and $supabaseUrl) {
     Write-Warning (
-        "SUPABASE_SYNC_ENABLED=true nos padroes, mas a tarefa de 1 min " +
-        "ControleInterno-SyncSupabase NAO e criada em instalacoes novas. " +
-        "Desligue o sync e use backup_supabase (duas vezes ao dia) apos OK."
+        "SUPABASE_SYNC_ENABLED=true nos padroes foi ignorado: instalacoes novas " +
+        "gravam SUPABASE_SYNC_ENABLED=false e nao criam a tarefa de 1 min " +
+        "ControleInterno-SyncSupabase. Use backup_supabase apos OK."
     )
 }
 

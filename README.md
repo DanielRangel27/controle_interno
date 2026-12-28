@@ -275,8 +275,8 @@ os snapshots de um nó nunca sobrescrevam os de outro.
 
 ### Instalação quase zero-config
 
-A conexão com o hub Supabase, o repositório Git e a URL de atualização são
-**embutidos no instalador** (não digitados em cada PC). Você preenche esses
+A URL do Supabase (usada só para backup), o repositório Git e a URL de
+atualização são **embutidos no instalador** (não digitados em cada PC). Você preenche esses
 dados **uma vez** na máquina de build; em cada computador, quem instala só
 escolhe o papel (servidor/estação) e confirma o `NODE_ID`.
 
@@ -496,7 +496,13 @@ deve ser religado (custo de egress / cota).
 
 O servidor pode enviar uma cópia dos dados de negócio (sem `auth.User` / hashes
 de senha) para a tabela `supabase_backups`, **somente se o hash local mudou**
-desde o último envio com sucesso. Configure no `.env` do **servidor**:
+desde o último envio com sucesso.
+
+Antes do primeiro envio, revise e aplique **manualmente** no SQL Editor do
+Supabase o arquivo `packaging/supabase_backup_rls.sql` (cria `supabase_backups`
+com RLS e ativa RLS em `sync_snapshots`, sem apagar a tabela antiga). O app não
+executa DDL: se a tabela não existir, o comando falha antes de inserir.
+Configure no `.env` do **servidor**:
 
 ```env
 SUPABASE_DB_URL=postgresql://user:senha@host:5432/postgres
@@ -516,8 +522,13 @@ local prévio:
 
 ```powershell
 python manage.py restore_supabase_backup --list
+python manage.py restore_supabase_backup --backup-id ID --dry-run
+python manage.py restore_supabase_backup --backup-id ID --dump-file copia.json
 python manage.py restore_supabase_backup --backup-id ID --confirm-restore
 ```
+
+`--dry-run` e `--dump-file` não alteram o banco atual; `--confirm-restore` é o
+único caminho que aplica no banco configurado no `.env`.
 
 O comando legado `sync_supabase` permanece deprecated. Com
 `SUPABASE_SYNC_ENABLED=false` (padrão) nada do hub antigo roda.
