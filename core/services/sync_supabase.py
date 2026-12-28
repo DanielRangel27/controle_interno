@@ -1,4 +1,9 @@
-"""Supabase hub synchronization (optional, runs in parallel to the Git sync).
+"""Supabase hub synchronization (LEGACY / DEPRECATED).
+
+.. deprecated::
+    Supabase is now offline backup only (:mod:`core.services.supabase_backup`).
+    Keep ``SUPABASE_SYNC_ENABLED=false``. This module and the ``sync_snapshots``
+    table remain for legacy installs and emergency use; they are not removed yet.
 
 Each node keeps its own local database (SQLite or PostgreSQL) and works fully
 offline. When online and enabled, ``execute_supabase_sync`` exchanges data with

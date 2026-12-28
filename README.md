@@ -318,32 +318,29 @@ modo avançado opcional para PostgreSQL local). O instalador então:
 
 1. cria um ambiente virtual local e instala as dependências (offline);
 2. gera o `.env` combinando as escolhas do assistente com os padrões embutidos
-   (`SUPABASE_*`, `BACKUP_GIT_REMOTE`, `UPDATE_*`) — inclusive **ligando o sync
-   com o Supabase mesmo em SQLite**;
+   (`SUPABASE_*`, `BACKUP_GIT_REMOTE`, `UPDATE_*`) — **sem** ligar o sync legado
+   com o Supabase (`SUPABASE_SYNC_ENABLED=false` por padrão);
 3. aplica as migrations e coleta os arquivos estáticos;
 4. registra o serviço do Windows `ControleInterno` (via NSSM) que sobe o
    Waitress no boot;
 5. cria um atalho "Controle Interno PGM" e as tarefas agendadas de
-   sincronização Git (15 min), sync com o Supabase (1 min) e verificação de
-   atualização (diária) — conforme os padrões embutidos.
+   sincronização Git (15 min) e verificação de atualização (diária) —
+   **não** cria mais a tarefa de sync Supabase a cada 1 min.
 
 Em atualizações posteriores o `.env` existente **nunca** é sobrescrito, então
 `NODE_ID`, banco e configurações são preservados.
 
-### FAQ — preciso ativar o Supabase só no servidor? Preciso rodar `sync_supabase` em cada PC?
+### FAQ — o Supabase ainda sincroniza entre PCs?
 
-**Não para ambas.** Há um único projeto Supabase na nuvem; a mesma connection
-string vai embutida no `.exe` e o instalador grava no `.env` de **cada** PC.
-O papel "servidor" muda apenas o bind de rede (`0.0.0.0` vs `127.0.0.1`), não
-quem fala com o Supabase.
+**Não.** O Supabase passou a ser **backup offline** do servidor (envio sob
+demanda / agendado, só se o hash local mudou). O funcionamento normal **não
+lê** de volta do Supabase. Restauração é comando manual com confirmação
+explícita (`restore_supabase_backup`).
 
-Você **não** roda `python manage.py sync_supabase` manualmente: a tarefa
-agendada `ControleInterno-SyncSupabase` faz isso sozinha a cada minuto quando
-há internet. Offline, cada PC continua no banco local e envia as alterações
-pendentes quando a rede voltar.
-
-Resumo do que fazer em cada PC: rodar o `.exe`, escolher o papel, confirmar o
-`NODE_ID`, concluir. Nada além disso.
+O sync legado (`sync_supabase` / `ControleInterno-SyncSupabase`) permanece no
+código como deprecated, mas fica **desligado** em instalações novas. Em
+servidores antigos: defina `SUPABASE_SYNC_ENABLED=false` e desative (sem
+excluir) a tarefa de 1 minuto.
 
 ---
 
@@ -407,13 +404,12 @@ apagado, e todo o fluxo de backup/restore por Git continua disponível.
 
 ### Por que migrar
 
-- **Usuários centralizados** (mesmo login em todas as máquinas) quando o hub
-  Supabase é usado.
-- **Sincronização mais rápida** (segundos em vez de 15 minutos) quando online.
 - Mesmo motor de banco no servidor e nas estações, simplificando backup.
+- Opcional: cópia de segurança periódica no Supabase (`backup_supabase`),
+  independente do hub legado de sync.
 
-Mantém-se o requisito **offline**: cada máquina continua com um banco local
-(SQLite ou PostgreSQL) e sincroniza quando a rede volta.
+Com a arquitetura atual (um PC servidor na rede), o Postgres local no servidor
+é o caminho principal; o Supabase **não** é mais hub de sincronização.
 
 ### Antes de começar (proteção dos dados)
 
@@ -490,48 +486,41 @@ copy db.sqlite3 backups_local\db-pre-postgres-<NODE_ID>.sqlite3
 # subir o PostgreSQL local (se ainda não estiver rodando) e migrar os dados
 python manage.py migrate_db_engine --source sqlite --target postgres
 
-# no .env: DB_ENGINE=postgres, SUPABASE_SYNC_ENABLED=true e
-# SUPABASE_SYNC_FALLBACK_GIT=true (mantenha o fallback por algumas semanas)
+# no .env: DB_ENGINE=postgres; mantenha SUPABASE_SYNC_ENABLED=false
 ```
 
-Valide o funcionamento offline (desconecte a rede, cadastre um processo,
-reconecte e confira que a fila pendente zera e o registro aparece no hub).
-Só passe para a próxima estação depois de 1 a 2 ciclos de sync sem incidentes.
+Valide o funcionamento no servidor único. O sync legado com o Supabase **não**
+deve ser religado (custo de egress / cota).
 
-### Sincronização com o Supabase (hub central)
+### Backup offline no Supabase (substitui o hub de sync)
 
-Depois de o banco estar em PostgreSQL, é possível ligar a sincronização com o
-Supabase, que roda **em paralelo** ao `sync_git` (que permanece como rede de
-segurança). Configure no `.env`:
+O servidor pode enviar uma cópia dos dados de negócio (sem `auth.User` / hashes
+de senha) para a tabela `supabase_backups`, **somente se o hash local mudou**
+desde o último envio com sucesso. Configure no `.env` do **servidor**:
 
 ```env
-SUPABASE_SYNC_ENABLED=true
 SUPABASE_DB_URL=postgresql://user:senha@host:5432/postgres
-SUPABASE_SYNC_INTERVAL_SECONDS=60
-SUPABASE_SYNC_FALLBACK_GIT=true
+SUPABASE_BACKUP_ENABLED=true
+SUPABASE_BACKUP_RETENTION=30
+SUPABASE_SYNC_ENABLED=false
 ```
 
-Rode manualmente com `python manage.py sync_supabase` (ou agende
-`scripts\sync_supabase.bat`). Com `SUPABASE_SYNC_ENABLED=false` (padrão) nada
-muda. Enquanto `SUPABASE_SYNC_FALLBACK_GIT=true`, qualquer falha com o Supabase
-cai automaticamente no sync via Git.
+```powershell
+python manage.py backup_supabase --dry-run   # mostra o que faria; nao envia
+python manage.py backup_supabase             # envia se o hash mudou
+```
 
-O merge com o Supabase compara registros por **chave de negócio**
-(`numero_processo`+`ano`, `nome`, `codigo`, `username`), o que evita conflitos e
-duplicatas causados por IDs diferentes entre máquinas. Usuários (`auth.User`)
-entram nesse sync (casados por `username`), então o mesmo login passa a existir
-em todas as máquinas. Conflitos reais continuam aparecendo na página
-`/painel/sincronizacao/`, agora com um cartão de status do Supabase e a fila de
-alterações pendentes.
+Restauração é **manual** e exige confirmação explícita (nunca no caminho
+normal). Sempre teste numa cópia do banco, nunca direto no vivo sem backup
+local prévio:
 
-### Consolidação (após tudo estável)
+```powershell
+python manage.py restore_supabase_backup --list
+python manage.py restore_supabase_backup --backup-id ID --confirm-restore
+```
 
-Quando todas as máquinas estiverem migradas e validadas por algumas semanas:
-
-- reduza `SUPABASE_SYNC_INTERVAL_SECONDS` (ex.: 30) para sync quase imediato;
-- após ~30 dias sem o fallback ser acionado, é possível definir
-  `SUPABASE_SYNC_FALLBACK_GIT=false`;
-- desligue o sync Git entre nós por estação com `SYNC_ENABLED=false`.
+O comando legado `sync_supabase` permanece deprecated. Com
+`SUPABASE_SYNC_ENABLED=false` (padrão) nada do hub antigo roda.
 
 **Nunca remova** o `backup_git` (backup diário na nuvem Git), o `dumpdata`, o
 `scripts\restore.bat` nem o comando `migrate_db_engine`: são a última rede de
@@ -580,10 +569,11 @@ controle_interno/
 ├── controle_interno/   # settings + urls raiz + version.py (versão do app)
 ├── core/               # cadastros (Procurador, Setor, Assunto, TipoParecer),
 │   ├── services/       # git_backup (backup) + sync_git (sync multi-nó via Git)
-│   │                   # + sync_supabase (hub central) + updates (atualização)
-│   │                   # + db (motor de banco)
-│   ├── management/commands/  # backup_git, sync_git, sync_supabase,
-│   │                   # check_updates, migrate_db_engine
+│   │                   # + supabase_backup (backup offline) + sync_supabase
+│   │                   #   (legado/deprecated) + updates + db
+│   ├── management/commands/  # backup_git, backup_supabase,
+│   │                   # restore_supabase_backup, sync_git, sync_supabase
+│   │                   # (legado), check_updates, migrate_db_engine
 │                       # autenticação, base template, importadores e backup
 ├── fazendaria/         # módulo Fazendária (modelo + CBVs + templates próprios)
 ├── geral/              # módulo Geral (idem)
@@ -592,11 +582,12 @@ controle_interno/
 │   ├── prepare_bundle.ps1           # monta o bundle + versão + defaults
 │   ├── post_install.ps1             # gera .env e cria as tarefas agendadas
 │   ├── run_check_updates.ps1        # tarefa de atualização automática
+│   ├── supabase_backup_rls.sql      # SQL manual (RLS + tabela backups)
 │   └── make_manifest.ps1            # gera latest.json a partir do .exe
 ├── scripts/
 │   ├── backup.bat      # backup para Agendador de Tarefas
 │   ├── sync.bat        # sincronização entre nós (Git) para Agendador de Tarefas
-│   ├── sync_supabase.bat  # sincronização com o hub Supabase (Agendador)
+│   ├── sync_supabase.bat  # legado: sync hub Supabase (não criar em installs novas)
 │   ├── restore.bat     # restauracao interativa (SQLite, JSON ou Postgres)
 │   └── runserver.bat   # script para servir via waitress
 ├── requirements.txt

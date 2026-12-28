@@ -10,10 +10,10 @@
     migrations, coleta os arquivos estaticos e cria as tarefas agendadas de
     sincronizacao e de atualizacao automatica.
 
-    Objetivo: instalacao quase zero-config. A URL do Supabase, o repositorio
-    Git e a URL de atualizacao vem embutidos no bundle (deploy_defaults.env),
-    de modo que ninguem precisa digitar nada disso em cada PC nem rodar
-    "sync_supabase" manualmente.
+    Objetivo: instalacao quase zero-config. A URL do Supabase (backup), o
+    repositorio Git e a URL de atualizacao vem embutidos no bundle
+    (deploy_defaults.env). Supabase nao e mais hub de sincronizacao: o sync
+    por minuto fica desligado por padrao; backup offline e opcional.
 
 .PARAMETER InstallDir
     Pasta onde o programa foi instalado (ex.: C:\Program Files\ControleInterno).
@@ -141,12 +141,12 @@ $gitToken = Get-Default $defaults "BACKUP_GIT_TOKEN" ""
 $gitTimeout = Get-Default $defaults "BACKUP_GIT_TIMEOUT_SECONDS" "60"
 $supabaseUrl = if ($SupabaseUrl) { $SupabaseUrl } else { Get-Default $defaults "SUPABASE_DB_URL" "" }
 
-$supabaseEnabled = "false"
-if ($supabaseUrl) {
-    $supabaseEnabled = Get-Default $defaults "SUPABASE_SYNC_ENABLED" "true"
-}
+# Legacy hub sync stays OFF by default (Supabase is backup-only now).
+$supabaseEnabled = Get-Default $defaults "SUPABASE_SYNC_ENABLED" "false"
 $supabaseInterval = Get-Default $defaults "SUPABASE_SYNC_INTERVAL_SECONDS" "60"
 $supabaseFallback = Get-Default $defaults "SUPABASE_SYNC_FALLBACK_GIT" "true"
+$supabaseBackupEnabled = Get-Default $defaults "SUPABASE_BACKUP_ENABLED" "false"
+$supabaseBackupRetention = Get-Default $defaults "SUPABASE_BACKUP_RETENTION" "30"
 
 $updateEnabled = Get-Default $defaults "UPDATE_CHECK_ENABLED" "false"
 $updateUrl = Get-Default $defaults "UPDATE_MANIFEST_URL" ""
@@ -195,6 +195,8 @@ if (-not (Test-Path $envFile)) {
         "SUPABASE_DB_URL=$supabaseUrl",
         "SUPABASE_SYNC_INTERVAL_SECONDS=$supabaseInterval",
         "SUPABASE_SYNC_FALLBACK_GIT=$supabaseFallback",
+        "SUPABASE_BACKUP_ENABLED=$supabaseBackupEnabled",
+        "SUPABASE_BACKUP_RETENTION=$supabaseBackupRetention",
         "UPDATE_CHECK_ENABLED=$updateEnabled",
         "UPDATE_MANIFEST_URL=$updateUrl",
         "DJANGO_LOG_LEVEL=INFO"
@@ -289,9 +291,14 @@ if ($gitRemote) {
     New-SyncTask "ControleInterno-Sync" "run_sync.ps1" @("/SC", "MINUTE", "/MO", "15")
 }
 
+# Do not create ControleInterno-SyncSupabase on new installs. Supabase is
+# backup-only; schedule backup_supabase manually after operator approval.
 if ($supabaseEnabled -eq "true" -and $supabaseUrl) {
-    Write-Host "Criando tarefa de sync com o Supabase (a cada 1 min)..."
-    New-SyncTask "ControleInterno-SyncSupabase" "run_sync_supabase.ps1" @("/SC", "MINUTE", "/MO", "1")
+    Write-Warning (
+        "SUPABASE_SYNC_ENABLED=true nos padroes, mas a tarefa de 1 min " +
+        "ControleInterno-SyncSupabase NAO e criada em instalacoes novas. " +
+        "Desligue o sync e use backup_supabase (duas vezes ao dia) apos OK."
+    )
 }
 
 if ($updateEnabled -eq "true" -and $updateUrl) {
