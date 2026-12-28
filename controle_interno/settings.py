@@ -276,18 +276,31 @@ SYNC_MODELS = [
 ]
 
 
-# Supabase synchronization (read by core.services.sync_supabase). This is an
-# optional, opt-in hub sync that runs in parallel to the Git sync above. When
-# ``SUPABASE_SYNC_ENABLED`` is false (default) nothing changes; the app keeps
-# using the local database and the Git sync exactly as before.
-SUPABASE_SYNC_ENABLED = _env_bool("SUPABASE_SYNC_ENABLED", default=False)
+# Supabase connection URL (shared by legacy sync and offline backup).
 SUPABASE_DB_URL = os.getenv("SUPABASE_DB_URL", "").strip()
+
+# Offline backup to Supabase (read by core.services.supabase_backup). Safe
+# default: disabled until explicitly enabled on the server.
+SUPABASE_BACKUP_ENABLED = _env_bool("SUPABASE_BACKUP_ENABLED", default=False)
+SUPABASE_BACKUP_RETENTION = _env_int("SUPABASE_BACKUP_RETENTION", 30)
+# Business models only — never include auth.User (password hashes).
+SUPABASE_BACKUP_MODELS = [
+    "core.Procurador",
+    "core.Setor",
+    "core.Assunto",
+    "core.TipoParecer",
+    "fazendaria.ProcessoFazendaria",
+    "geral.ProcessoGeral",
+]
+SUPABASE_BACKUP_STATE_FILE = Path(
+    os.getenv("SUPABASE_BACKUP_STATE_FILE", BASE_DIR / ".supabase_backup_state.json")
+)
+
+# LEGACY / DEPRECATED: multi-node hub sync (core.services.sync_supabase).
+# Keep false; prefer SUPABASE_BACKUP_ENABLED. Not removed yet.
+SUPABASE_SYNC_ENABLED = _env_bool("SUPABASE_SYNC_ENABLED", default=False)
 SUPABASE_SYNC_INTERVAL_SECONDS = _env_int("SUPABASE_SYNC_INTERVAL_SECONDS", 60)
-# When true, a failed Supabase sync falls back to the Git sync so nothing is
-# lost while the hub is not yet trusted end to end.
 SUPABASE_SYNC_FALLBACK_GIT = _env_bool("SUPABASE_SYNC_FALLBACK_GIT", default=True)
-# Models synchronized with Supabase, in dependency order. Kept separate from
-# SYNC_MODELS so enabling user sync on the hub never affects the Git sync.
 SUPABASE_SYNC_MODELS = [
     "auth.User",
     "core.Procurador",
@@ -297,7 +310,6 @@ SUPABASE_SYNC_MODELS = [
     "fazendaria.ProcessoFazendaria",
     "geral.ProcessoGeral",
 ]
-# Local file tracking the last successful Supabase sync (timestamp + hashes).
 SUPABASE_SYNC_STATE_FILE = Path(
     os.getenv("SUPABASE_SYNC_STATE_FILE", BASE_DIR / ".supabase_sync_state.json")
 )

@@ -312,14 +312,23 @@ class SincronizarView(StaffRequiredMixin, View):
 
 
 class SincronizarSupabaseView(StaffRequiredMixin, View):
-    """Run a Supabase hub synchronization pass on demand."""
+    """Run a Supabase hub synchronization pass on demand (LEGACY / DEPRECATED).
+
+    Prefer the offline backup command ``backup_supabase``. Keep
+    ``SUPABASE_SYNC_ENABLED=false`` on the single-server deployment.
+    """
 
     def post(self, request: HttpRequest) -> HttpResponse:
+        logger.warning(
+            "DEPRECATED: SincronizarSupabaseView invoked; prefer backup_supabase "
+            "and set SUPABASE_SYNC_ENABLED=false"
+        )
         config = SupabaseSyncConfig.from_settings()
         if not config.enabled:
             messages.warning(
                 request,
-                "Sincronização com o Supabase está desativada (SUPABASE_SYNC_ENABLED).",
+                "Sincronização com o Supabase está desativada (SUPABASE_SYNC_ENABLED). "
+                "Use o backup offline (backup_supabase) em vez do hub de sync.",
             )
             return HttpResponseRedirect(reverse("core:sincronizacao"))
         try:

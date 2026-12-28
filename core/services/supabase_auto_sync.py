@@ -1,4 +1,10 @@
-"""In-process automatic Supabase sync loop.
+"""In-process automatic Supabase sync loop (LEGACY / DEPRECATED).
+
+.. deprecated::
+    Supabase is no longer used as a multi-node sync hub. Prefer the offline
+    backup flow in :mod:`core.services.supabase_backup` (``backup_supabase``).
+    This loop remains only for installations that still have
+    ``SUPABASE_SYNC_ENABLED=true``; new installs leave it off.
 
 Starts a daemon thread when the Django app boots (Waitress service or
 ``runserver``) and periodically calls :func:`execute_supabase_sync` using
@@ -32,6 +38,8 @@ _SKIP_COMMANDS: Final[frozenset[str]] = frozenset(
         "sync_supabase",
         "sync_git",
         "backup_git",
+        "backup_supabase",
+        "restore_supabase_backup",
         "check_updates",
         "createsuperuser",
         "flush",
@@ -87,6 +95,10 @@ def _run_once() -> None:
     config = SupabaseSyncConfig.from_settings()
     if not config.enabled or not config.db_url:
         return
+    logger.warning(
+        "DEPRECATED: supabase auto sync still enabled; prefer backup_supabase "
+        "(SUPABASE_BACKUP_ENABLED) and set SUPABASE_SYNC_ENABLED=false"
+    )
     result = execute_supabase_sync(config)
     logger.info(
         "supabase auto sync completed",
@@ -133,8 +145,9 @@ def start_auto_sync() -> bool:
         )
         _thread.start()
         _started = True
-        logger.info(
-            "supabase auto sync started",
+        logger.warning(
+            "DEPRECATED: supabase auto sync started; prefer backup_supabase "
+            "and set SUPABASE_SYNC_ENABLED=false",
             extra={"interval_seconds": _interval_seconds()},
         )
         return True

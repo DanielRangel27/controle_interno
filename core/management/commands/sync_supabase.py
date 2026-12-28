@@ -1,4 +1,9 @@
-"""Synchronize this node's database with the Supabase hub.
+"""Synchronize this node's database with the Supabase hub (LEGACY / DEPRECATED).
+
+.. deprecated::
+    Supabase is no longer the multi-node sync hub. Use ``backup_supabase`` for
+    offline copies and keep ``SUPABASE_SYNC_ENABLED=false``. This command is
+    kept for emergency/legacy use only.
 
 Runs in parallel to ``sync_git`` and falls back to it when the hub is
 unreachable (unless disabled). Examples::
@@ -23,7 +28,10 @@ logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = "Sincroniza o banco local com o hub Supabase (paralelo ao sync_git)."
+    help = (
+        "[DEPRECATED] Sincroniza o banco local com o hub Supabase. "
+        "Prefira backup_supabase; mantenha SUPABASE_SYNC_ENABLED=false."
+    )
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -43,6 +51,16 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options) -> None:
+        logger.warning(
+            "DEPRECATED: sync_supabase invoked; prefer backup_supabase "
+            "and set SUPABASE_SYNC_ENABLED=false"
+        )
+        self.stdout.write(
+            self.style.WARNING(
+                "[DEPRECATED] sync_supabase: use backup_supabase. "
+                "Supabase não é mais hub de sincronização."
+            )
+        )
         config = SupabaseSyncConfig.from_settings()
         if not config.enabled:
             self.stdout.write(
